@@ -250,6 +250,33 @@ def test_verify_session_play_receipt_is_outcome_only_not_license():
     assert bad.status_code == 422
 
 
+def test_verify_session_cohort_receipt_states_no_payment():
+    payload = {
+        "session_id": "s-cohort",
+        "agent_id": "lgda-room-cohort",
+        "track_id": "midnight",
+        "receipt_kind": "cohort",
+        "pre": {"rmssd_ms": 70.0, "source": "rppg"},
+        "post": {"rmssd_ms": 72.5, "source": "rppg"},
+    }
+    r = client.post("/verify-session", json=payload)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["receipt"]["receipt_kind"] == "cohort"
+    assert body["receipt"]["rmssd_delta_ms"] == 2.5
+    # The cohort receipt must never claim a paid session play.
+    assert "no payment was made" in body["receipt"]["license"]
+    assert "$0.05" not in body["receipt"]["license"]
+    assert "no ownership, no license" in body["receipt"]["license"]
+    # The cohort receipt is still Ed25519-signed and verifiable.
+    key = client.get("/.well-known/receipt-key").json()
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
+
+    pub = Ed25519PublicKey.from_public_bytes(base64.b64decode(key["public_key_b64"]))
+    canonical = json.dumps(body["receipt"], sort_keys=True, separators=(",", ":")).encode()
+    pub.verify(base64.b64decode(body["signature_b64"]), canonical)  # raises if bad
+
+
 def test_mcp_jsonrpc_tools_list_and_call():
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert r.status_code == 200

@@ -1616,7 +1616,9 @@ class VerifySessionRequest(BaseModel):
     # "purchase" (default): the signed receipt is the proof of
     # license. "play": $0.05 session-play outcome receipt — proves
     # the measured outcome only, grants no ownership or license.
-    receipt_kind: str = Field(default="purchase", pattern=r"^(purchase|play)$")
+    # "cohort": unpaid cohort measurement receipt — proves the
+    # measured outcome only and states that no payment was made.
+    receipt_kind: str = Field(default="purchase", pattern=r"^(purchase|play|cohort)$")
 
 
 def build_receipt(req: VerifySessionRequest) -> dict:
@@ -1649,6 +1651,9 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         "license": (
             "single-buyer license; this signed receipt is the proof of license"
             if req.receipt_kind == "purchase"
+            else "none - cohort measurement receipt only; no payment was "
+            "made for this session; no ownership, no license, no file retention"
+            if req.receipt_kind == "cohort"
             else "none - $0.05 session-play outcome receipt only; "
             "no ownership, no license, no file retention"
         ),
@@ -1978,7 +1983,7 @@ TOOLS = [
     {
         "name": "verify_session",
         "title": "Verify a listening session and get a signed receipt",
-        "description": "Submit pre/post HRV segments (RMSSD, IBI, source) for an HRV measured session and receive an Ed25519-signed receipt. For a purchase (receipt_kind=purchase, the default) the receipt is the proof of license (no receipt, no license). For a $0.05 session play, pass receipt_kind=play: the signed receipt proves the measured outcome only and grants no ownership or license. Not paywalled.",
+        "description": "Submit pre/post HRV segments (RMSSD, IBI, source) for an HRV measured session and receive an Ed25519-signed receipt. For a purchase (receipt_kind=purchase, the default) the receipt is the proof of license (no receipt, no license). For a $0.05 session play, pass receipt_kind=play: the signed receipt proves the measured outcome only and grants no ownership or license. For an unpaid cohort measurement session, pass receipt_kind=cohort: the signed receipt proves the measured outcome only and states that no payment was made. Not paywalled.",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -1987,7 +1992,7 @@ TOOLS = [
                 "track_id": {"type": "string"},
                 "album_id": {"type": "string"},
                 "payment_tx": {"type": "string"},
-                "receipt_kind": {"type": "string", "enum": ["purchase", "play"]},
+                "receipt_kind": {"type": "string", "enum": ["purchase", "play", "cohort"]},
                 "pre": {"type": "object"},
                 "post": {"type": "object"},
             },
