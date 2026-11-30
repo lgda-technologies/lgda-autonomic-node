@@ -80,6 +80,7 @@ import json
 import os
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Optional
 from urllib.parse import parse_qs, urlparse
@@ -115,6 +116,33 @@ PAY_TO_ADDRESS = os.environ.get(
 X402_FACILITATOR_URL = os.environ.get(
     "X402_FACILITATOR_URL", "https://x402.org/facilitator"
 )
+# Multi-rail facilitators (2026-11-29): settle wherever the buyer's
+# agent pays. Order matters only for which rail verifies first; a
+# payment verified on one rail settles on that same rail. CDP joins
+# the list only when its API key is configured (JWT auth per call).
+CDP_API_KEY_ID = os.environ.get("CDP_API_KEY_ID", "")
+CDP_API_KEY_SECRET = os.environ.get("CDP_API_KEY_SECRET", "")
+CDP_FACILITATOR_URL = "https://api.cdp.coinbase.com/platform/v2/x402"
+FLUXA_FACILITATOR_URL = "https://facilitator.fluxapay.xyz"
+
+
+def _build_facilitators() -> list:
+    urls_env = os.environ.get("X402_FACILITATOR_URLS", "")
+    if urls_env:
+        return [{"name": u.rstrip("/"), "url": u.rstrip("/"), "auth": None}
+                for u in urls_env.split(",") if u.strip()]
+    rails = [{"name": "payai", "url": X402_FACILITATOR_URL.rstrip("/"),
+              "auth": None}]
+    if X402_NETWORK == "base":
+        rails.append({"name": "fluxa", "url": FLUXA_FACILITATOR_URL,
+                      "auth": None})
+        if CDP_API_KEY_ID and CDP_API_KEY_SECRET:
+            rails.append({"name": "cdp", "url": CDP_FACILITATOR_URL,
+                          "auth": "cdp-jwt"})
+    return rails
+
+
+FACILITATORS = _build_facilitators()
 RECEIPT_KEY_FILE = Path(
     os.environ.get("RECEIPT_KEY_FILE", ROOT / "data" / "receipt_key.json")
 )
@@ -443,6 +471,10 @@ def bazaar_extension(resource: str) -> dict:
             "output": {
                 "type": "binary",
                 "format": "audio/mpeg",
+                "example": {
+                    "contentType": "audio/mpeg",
+                    "description": "MP3 audio bytes of the purchased track or session play",
+                },
             },
         },
         "schema": {
@@ -523,13 +555,45 @@ def x402_402(price_atomic: int, resource: str, description: str) -> JSONResponse
     )
 
 
+import contextvars as _contextvars
+
+_FACILITATOR_OVERRIDE = _contextvars.ContextVar(
+    "lgda_facilitator_override", default=None)
+
+
+def _cdp_jwt(method: str, path: str) -> str:
+    """CDP facilitator auth: per-request EdDSA JWT scoped to
+    method + host + path, 120s expiry. The CDP secret is base64
+    (64 bytes decoded); the first 32 bytes are the Ed25519 seed."""
+    seed = base64.b64decode(CDP_API_KEY_SECRET)[:32]
+    key = Ed25519PrivateKey.from_private_bytes(seed)
+    now = int(time.time())
+    header = {"alg": "EdDSA", "typ": "JWT", "kid": CDP_API_KEY_ID,
+              "nonce": uuid.uuid4().hex}
+    claims = {
+        "sub": CDP_API_KEY_ID,
+        "iss": "cdp",
+        "aud": ["cdp_service"],
+        "uri": f"{method} api.cdp.coinbase.com{path}",
+        "iat": now, "nbf": now, "exp": now + 120,
+    }
+    signing_input = (
+        _b64url(canonical_json(header)) + "." + _b64url(canonical_json(claims))
+    ).encode()
+    return signing_input.decode() + "." + _b64url(key.sign(signing_input))
+
+
 def _facilitator_post(path: str, payload: dict) -> dict:
     # NOTE: httpx, not urllib — the facilitator sits behind Cloudflare,
     # which 403s urllib's default "Python-urllib/3.12" User-Agent.
     # Verified 2026-11-17: this UA passes, urllib's does not.
-    with httpx.Client(timeout=15, headers={
-            "User-Agent": "lgda-music-node/2.5.0"}) as client:
-        resp = client.post(X402_FACILITATOR_URL.rstrip("/") + path,
+    rail = _FACILITATOR_OVERRIDE.get() or FACILITATORS[0]
+    headers = {"User-Agent": "lgda-music-node/2.5.0"}
+    if rail.get("auth") == "cdp-jwt":
+        headers["Authorization"] = "Bearer " + _cdp_jwt(
+            "POST", "/platform/v2/x402" + path)
+    with httpx.Client(timeout=15, headers=headers) as client:
+        resp = client.post(rail["url"].rstrip("/") + path,
                            json=payload)
         try:
             body = resp.json()
@@ -590,17 +654,33 @@ def verify_payment(payment_header: str, price_atomic: int,
         requirements = x402_accepts(price_atomic, resource, description)
     else:
         raise HTTPException(402, f"Unsupported x402Version: {version}")
-    try:
-        verified = _facilitator_post("/verify", {
-            "x402Version": version,
-            "paymentPayload": payment_payload,
-            "paymentRequirements": requirements,
-        })
-    except Exception as exc:
-        raise HTTPException(402, f"Payment verification unavailable: {exc}")
-    if not verified.get("isValid"):
-        raise HTTPException(402, f"Payment invalid: {verified.get('invalidReason', 'unknown')}")
-    return payment_payload, requirements, version
+    # Multi-rail: try each facilitator until one verifies. A rail
+    # that cannot verify (transport error or invalid) never blocks
+    # settlement on another rail; the verifying rail is pinned for
+    # settle via the context var.
+    first_invalid = None
+    transport_errors = []
+    for rail in FACILITATORS:
+        token = _FACILITATOR_OVERRIDE.set(rail)
+        try:
+            verified = _facilitator_post("/verify", {
+                "x402Version": version,
+                "paymentPayload": payment_payload,
+                "paymentRequirements": requirements,
+            })
+        except Exception as exc:
+            transport_errors.append(f"{rail['name']}: {exc}")
+            _FACILITATOR_OVERRIDE.reset(token)
+            continue
+        if verified.get("isValid"):
+            return payment_payload, requirements, version
+        if first_invalid is None:
+            first_invalid = verified.get("invalidReason", "unknown")
+        _FACILITATOR_OVERRIDE.reset(token)
+    if first_invalid is not None:
+        raise HTTPException(402, f"Payment invalid: {first_invalid}")
+    raise HTTPException(
+        402, "Payment verification unavailable: " + "; ".join(transport_errors))
 
 
 def settle_payment(payment_payload: dict, requirements: dict, version: int) -> dict:

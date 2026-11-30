@@ -1,0 +1,84 @@
+"""Multi-rail facilitator tests (2026-11-29): verify falls through
+rails until one verifies; settle pins the verifying rail; CDP JWT
+shape; bazaar output example present."""
+import base64
+import json
+
+import app.main as m
+
+
+def _payload():
+    return base64.b64encode(json.dumps({
+        "x402Version": 1,
+        "scheme": "exact",
+        "network": "base-sepolia",
+        "payload": {"signature": "0x00", "authorization": {}},
+    }).encode()).decode()
+
+
+def test_verify_falls_through_to_second_rail(monkeypatch):
+    rails = [
+        {"name": "down", "url": "https://down.example", "auth": None},
+        {"name": "up", "url": "https://up.example", "auth": None},
+    ]
+    monkeypatch.setattr(m, "FACILITATORS", rails)
+    seen = []
+
+    def fake(path, payload):
+        rail = m._FACILITATOR_OVERRIDE.get()
+        seen.append((rail["name"], path))
+        if rail["name"] == "down":
+            raise RuntimeError("connection refused")
+        if path == "/verify":
+            return {"isValid": True, "payer": "0xbuyer"}
+        return {"success": True, "transaction": "0xtx",
+                "network": "base-sepolia", "payer": "0xbuyer"}
+
+    monkeypatch.setattr(m, "_facilitator_post", fake)
+    payload, reqs, version = m.verify_payment(_payload(), 50000, "r", "d")
+    settled = m.settle_payment(payload, reqs, version)
+    assert settled["success"] is True
+    assert seen == [("down", "/verify"), ("up", "/verify"), ("up", "/settle")]
+
+
+def test_verify_invalid_on_all_rails_reports_reason(monkeypatch):
+    rails = [
+        {"name": "a", "url": "https://a.example", "auth": None},
+        {"name": "b", "url": "https://b.example", "auth": None},
+    ]
+    monkeypatch.setattr(m, "FACILITATORS", rails)
+    monkeypatch.setattr(
+        m, "_facilitator_post",
+        lambda path, payload: {"isValid": False, "invalidReason": "bad_sig"})
+    try:
+        m.verify_payment(_payload(), 50000, "r", "d")
+        raise AssertionError("expected HTTPException")
+    except m.HTTPException as exc:
+        assert "bad_sig" in str(exc.detail)
+
+
+def test_cdp_jwt_shape(monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import (
+        Ed25519PrivateKey)
+    key = Ed25519PrivateKey.generate()
+    from cryptography.hazmat.primitives import serialization
+    raw = key.private_bytes(
+        serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
+        serialization.NoEncryption())
+    secret = base64.b64encode(raw + b"\x00" * 32).decode()
+    monkeypatch.setattr(m, "CDP_API_KEY_ID", "test-key-id")
+    monkeypatch.setattr(m, "CDP_API_KEY_SECRET", secret)
+    token = m._cdp_jwt("POST", "/platform/v2/x402/verify")
+    head, claims, sig = token.split(".")
+    header = json.loads(m._b64url_decode(head))
+    body = json.loads(m._b64url_decode(claims))
+    assert header["alg"] == "EdDSA" and header["kid"] == "test-key-id"
+    assert body["iss"] == "cdp" and body["sub"] == "test-key-id"
+    assert body["uri"] == "POST api.cdp.coinbase.com/platform/v2/x402/verify"
+    assert body["exp"] - body["iat"] == 120
+    key.public_key().verify(m._b64url_decode(sig), f"{head}.{claims}".encode())
+
+
+def test_bazaar_output_example_present():
+    ext = m.bazaar_extension("https://lgda-music.fly.dev/play?track_id=midnight")
+    assert ext["info"]["output"]["example"]["contentType"] == "audio/mpeg"
