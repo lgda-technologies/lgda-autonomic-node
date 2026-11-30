@@ -82,3 +82,16 @@ def test_cdp_jwt_shape(monkeypatch):
 def test_bazaar_output_example_present():
     ext = m.bazaar_extension("https://lgda-music.fly.dev/play?track_id=midnight")
     assert ext["info"]["output"]["example"]["contentType"] == "audio/mpeg"
+
+
+def test_agent_card():
+    from app.main import agent_card
+    card = agent_card()
+    assert card["name"] == "LGDA Agent"
+    assert card["provider"]["organization"] == "LGDA Technologies"
+    ids = {s["id"] for s in card["skills"]}
+    assert ids == {"state-session", "ownership-purchase", "cohort-proof", "pilot-scope", "receipt-verification"}
+    prices = {s["id"]: s.get("pricing", {}) for s in card["skills"]}
+    assert prices["state-session"]["amount"] == "0.05"
+    assert prices["ownership-purchase"]["track"] == "5.99"
+    assert prices["ownership-purchase"]["album"] == "14.99"
