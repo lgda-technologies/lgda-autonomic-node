@@ -33,3 +33,7 @@ primary_region = "iad"
 [env]
   BASE_URL = "https://lgda-music.fly.dev"
   X402_NETWORK = "base"
+  # Mainnet facilitator: x402.org/facilitator is testnet-only (no
+  # eip155:8453), so mainnet verify/settle must use a production
+  # facilitator. PayAI serves Base mainnet exact with no API key.
+  X402_FACILITATOR_URL = "https://facilitator.payai.network"

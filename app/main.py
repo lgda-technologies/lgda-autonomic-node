@@ -531,8 +531,21 @@ def _facilitator_post(path: str, payload: dict) -> dict:
             "User-Agent": "lgda-music-node/2.5.0"}) as client:
         resp = client.post(X402_FACILITATOR_URL.rstrip("/") + path,
                            json=payload)
+        try:
+            body = resp.json()
+        except Exception:
+            body = None
+        if resp.is_success:
+            return body
+        # Some facilitators return the x402 verify/settle shape
+        # ({isValid: false, invalidReason} / {success: false,
+        # errorReason}) with a non-2xx status. Surface that body so
+        # the caller reports the real reason instead of a generic
+        # "unavailable"; only transport-level failures raise.
+        if isinstance(body, dict) and ("isValid" in body or "success" in body):
+            return body
         resp.raise_for_status()
-        return resp.json()
+        return body
 
 
 def _decode_payment_header(payment_header: str) -> dict:
@@ -559,10 +572,12 @@ def verify_payment(payment_header: str, price_atomic: int,
     The EIP-3009 authorization inside is identical in both versions,
     and the facilitator accepts both.
 
-    NOTE: the live facilitator (x402.org) expects the decoded
-    `paymentPayload` object, not the base64 `paymentHeader` string —
-    sending paymentHeader gets a 400 "Missing paymentPayload".
-    Verified 2026-11-17.
+    NOTE: facilitators expect the decoded `paymentPayload` object,
+    not the base64 `paymentHeader` string — sending paymentHeader
+    gets a 400 "Missing paymentPayload". Verified 2026-11-17.
+    The facilitator must support the configured network: x402.org
+    is testnet-only, so mainnet (base) uses a production
+    facilitator via X402_FACILITATOR_URL.
     """
     try:
         payment_payload = _decode_payment_header(payment_header)
