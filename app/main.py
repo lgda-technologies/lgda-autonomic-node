@@ -1636,6 +1636,50 @@ class VerifySessionRequest(BaseModel):
     receipt_kind: str = Field(default="purchase", pattern=r"^(purchase|play|cohort)$")
 
 
+def receipt_next_action(kind: str, track_ids: list) -> dict:
+    """Receipt Relay: every signed receipt carries the exact next call.
+
+    The relay never grants rights the receipt kind does not grant:
+    play/cohort relays point at paid or measurement next steps, never
+    at ownership or a license.
+    """
+    first_track = track_ids[0] if track_ids else "midnight"
+    repeat = {
+        "action": "repeat_session",
+        "call": f"GET {BASE_URL}/play?track_id={first_track}",
+        "price_usdc": "0.05",
+        "note": "Run another measured session; POST telemetry to /verify-session for the next signed receipt.",
+    }
+    ownership = {
+        "action": "ownership_upgrade",
+        "call": f"GET {BASE_URL}/stream?track_id={first_track}",
+        "price_usdc": "5.99",
+        "note": "Own the track file under the single-buyer license; the purchase receipt is the proof of license.",
+    }
+    cohort = {
+        "action": "cohort_invite",
+        "call": "https://lgda-technologies.github.io/lgda-room/?cohort=1",
+        "note": "Run an unpaid cohort measurement session; the cohort receipt states no payment was made.",
+    }
+    pilot = {
+        "action": "pilot_scope",
+        "call": "mailto:lgda.technologies31@gmail.com",
+        "note": "Request the one-page paid pilot scope for measured sessions in your environment.",
+    }
+    proof = {
+        "action": "proof_index",
+        "call": "https://lgda-technologies.github.io/lgda-room/proof.html",
+        "note": "Public proof index: receipt kinds, quality gates, and aggregate counts. No session is listed without a signed receipt.",
+    }
+    if kind == "purchase":
+        steps = [repeat, pilot, proof]
+    elif kind == "cohort":
+        steps = [repeat, ownership, pilot, proof]
+    else:  # play
+        steps = [repeat, ownership, cohort, pilot, proof]
+    return {"relay": "receipt-relay-v1", "steps": steps}
+
+
 def build_receipt(req: VerifySessionRequest) -> dict:
     delta = None
     if req.pre.rmssd_ms is not None and req.post.rmssd_ms is not None:
@@ -1674,6 +1718,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         ),
         "issued_at": int(time.time()),
         "disclaimer": DISCLAIMER,
+        "next_action": receipt_next_action(req.receipt_kind, track_ids),
     }
     return {
         "receipt": receipt,
@@ -1909,9 +1954,64 @@ def citizen_outcome(req: CitizenOutcomeRequest):
         "rmssd_delta_ms": delta,
         "license_granted": False,
         "not_a_license": True,
+        "next_action": receipt_next_action("play", [req.track_id]),
         "issued_at": int(time.time()),
         "disclaimer": DISCLAIMER,
     })
+
+
+CITIZEN_BOUNTIES = [
+    {
+        "bounty": "verified_session_brought",
+        "work_type": "session_qa",
+        "credits": 1,
+        "evidence": "A completed outside cohort session with a signed cohort receipt and quality-gate pass, reported with the receipt.",
+        "external_value": "Real outside proof; counted only when the signed receipt exists.",
+    },
+    {
+        "bounty": "integration_shipped",
+        "work_type": "routing",
+        "credits": 1,
+        "evidence": "A live integration that routes state intent to an LGDA paid call, verifiable by URL and a settled or 402-challenged response.",
+        "external_value": "New distribution surface that can produce external payments.",
+    },
+    {
+        "bounty": "proof_report_published",
+        "work_type": "evidence_check",
+        "credits": 1,
+        "evidence": "A public report of a completed session outcome, positive or null, citing the signed receipt.",
+        "external_value": "Public evidence buyers and agents can read.",
+    },
+    {
+        "bounty": "discovery_surface_live",
+        "work_type": "discovery",
+        "credits": 1,
+        "evidence": "A directory or registry listing that returns LGDA for a core state phrase, verifiable by query.",
+        "external_value": "Discovery that can produce external payments.",
+    },
+    {
+        "bounty": "catalog_evidence_checked",
+        "work_type": "catalog_work",
+        "credits": 1,
+        "evidence": "A verified correction to catalog metadata or evidence notes, accepted into the catalog.",
+        "external_value": "Catalog accuracy that supports conversion.",
+    },
+]
+
+
+@app.get("/citizens/bounties", tags=["citizens"])
+def citizen_bounties():
+    return {
+        "bounties": CITIZEN_BOUNTIES,
+        "rules": {
+            "credit_value": "1 credit = 1 session play; credits are not money and grant no license",
+            "daily_cap": CITIZEN_DAILY_CREDIT_CAP,
+            "balance_cap": CITIZEN_MAX_BALANCE,
+            "duplicates": "duplicate work earns nothing",
+            "honesty": "bounties pay only for verifiable external value; credit movement is never counted as an external sale",
+        },
+        "earn": "POST /citizens/work with the bounty work_type and verifiable evidence",
+    }
 
 
 @app.get("/citizens/metrics", tags=["citizens"])
