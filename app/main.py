@@ -1611,6 +1611,40 @@ class Segment(BaseModel):
     rmssd_ms: Optional[float] = Field(default=None, gt=0.0, lt=1000.0)
     source: str = "rppg"
     optical: Optional[OpticalQuality] = None
+    # Clean-second accounting (State Market Engine): quality-gated
+    # measurement seconds are the billable unit. Optional and
+    # backwards compatible; absent quality fields bill zero seconds.
+    clean_seconds: Optional[float] = Field(default=None, ge=0.0, le=86400.0)
+    usable_beats: Optional[int] = Field(default=None, ge=0, le=100000)
+    agreement_bpm: Optional[float] = Field(default=None, ge=0.0, le=300.0)
+
+
+QUALITY_GATE = {"clean_seconds_min": 55, "usable_beats_min": 40, "agreement_max_bpm": 10}
+
+
+def phase_quality(seg: Segment) -> dict:
+    """Gate one phase; billable seconds exist only when the gate passes.
+
+    Earning is for measurement completion and data quality, never for
+    a physiological effect: a withheld phase bills zero and is never
+    reported as a null result.
+    """
+    reasons = []
+    if seg.clean_seconds is None or seg.clean_seconds < QUALITY_GATE["clean_seconds_min"]:
+        reasons.append("clean_seconds_below_55")
+    if seg.usable_beats is None or seg.usable_beats < QUALITY_GATE["usable_beats_min"]:
+        reasons.append("usable_beats_below_40")
+    if seg.agreement_bpm is None or seg.agreement_bpm > QUALITY_GATE["agreement_max_bpm"]:
+        reasons.append("agreement_above_10_bpm")
+    passed = not reasons
+    return {
+        "clean_seconds": seg.clean_seconds,
+        "usable_beats": seg.usable_beats,
+        "agreement_bpm": seg.agreement_bpm,
+        "pass": passed,
+        "fail_reasons": reasons,
+        "billable_clean_seconds": seg.clean_seconds if passed else 0,
+    }
 
 
 class VerifySessionRequest(BaseModel):
@@ -1705,6 +1739,14 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         "rmssd_delta_ms": delta,
         "pre_source": req.pre.source,
         "post_source": req.post.source,
+        "quality_gate": QUALITY_GATE,
+        "baseline_quality": phase_quality(req.pre),
+        "music_quality": phase_quality(req.post),
+        "billable_clean_seconds": (
+            phase_quality(req.pre)["billable_clean_seconds"]
+            + phase_quality(req.post)["billable_clean_seconds"]
+        ),
+        "earning_basis": "measurement completion and data quality only; no physiological effect is claimed or paid for",
         "agent_ledger_ref": req.agent_ledger_ref,
         "receipt_kind": req.receipt_kind,
         "license": (
