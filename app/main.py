@@ -1730,18 +1730,10 @@ def pay_card(track_id: Optional[str] = Query(default=None), album_id: Optional[s
     """Human card checkout handoff.
 
     The live card checkout is the LGDA Vault (Stripe Checkout). Track
-    card checkout is $5.99 there. Album card checkout is not routed
-    from the node until the Vault album price is corrected to the
-    $14.99 agent price; album buyers can use x402 at $14.99 now.
+    card checkout is $5.99 there and album card checkout is $14.99.
     """
     if album_id:
         album_or_404(album_id)
-        return JSONResponse(status_code=409, content={
-            "enabled": False,
-            "error": "Album card checkout is not routed until the Vault album price is corrected to $14.99. Use x402 for the $14.99 album price.",
-            "x402_album_price_usd": ALBUM_PRICE_USD,
-            "card_checkout_url": CARD_CHECKOUT_URL,
-        })
     if track_id:
         track_or_404(track_id)
     return RedirectResponse(CARD_CHECKOUT_URL, status_code=307)
@@ -1753,7 +1745,7 @@ def pay_stripe(req: PayStripeRequest):
         return JSONResponse(status_code=200, content={
             "enabled": False,
             "card_checkout_url": CARD_CHECKOUT_URL,
-            "card_checkout": "Human card checkout is live through the LGDA Vault for $5.99 tracks. Album card checkout is held until the Vault album price is corrected to $14.99; x402 album checkout is $14.99 now.",
+            "card_checkout": "Human card checkout is live through the LGDA Vault for $5.99 tracks and $14.99 albums.",
             "error": "Direct Stripe checkout is not configured on this node. Use /pay/card for human card checkout or x402 (USDC) for agent checkout.",
         })
     # Keys present but direct catalog checkout is not implemented yet —
