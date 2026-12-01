@@ -1018,11 +1018,11 @@ def test_intent_play_aliases_return_402():
         assert "music to calm down" in r.text
 
 
-def test_pay_card_redirects_tracks_and_holds_albums():
+def test_pay_card_redirects_tracks_and_albums():
     r = client.get("/pay/card", params={"track_id": "midnight"}, follow_redirects=False)
     assert r.status_code == 307
     assert r.headers["location"] == "https://lgda-technologies.base44.app/vault"
     album_id = client.get("/catalog").json()["albums"][0]["album_id"]
     r2 = client.get("/pay/card", params={"album_id": album_id}, follow_redirects=False)
-    assert r2.status_code == 409
-    assert r2.json()["x402_album_price_usd"] == 14.99
+    assert r2.status_code == 307
+    assert r2.headers["location"] == "https://lgda-technologies.base44.app/vault"
