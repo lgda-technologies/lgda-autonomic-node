@@ -458,6 +458,11 @@ def bazaar_extension(resource: str) -> dict:
     query_params: dict[str, str] = {}
     if "track_id" in params:
         query_params["track_id"] = params["track_id"][0]
+    elif "album_id" not in params:
+        # Bare /play or /stream probe: the advertised example must be
+        # callable first time, and both routes require track_id to
+        # complete a purchase — show a real one (PayAPI, 2026-12-03).
+        query_params["track_id"] = "midnight"
     if "album_id" in params:
         query_params["album_id"] = params["album_id"][0]
     query_params["session_id"] = params.get("session_id", ["your-session-id"])[0]
@@ -1712,10 +1717,121 @@ for _alias_path, _alias_label in INTENT_PLAY_ALIASES:
     app.get(_alias_path, tags=["play"], openapi_extra=PLAY_X_PAYMENT_INFO)(_intent_play_get(_alias_path))
     app.post(_alias_path, tags=["play"], openapi_extra=PLAY_X_PAYMENT_INFO)(_intent_play_post(_alias_path))
 
-# ---------------------------------------------------------------- stripe stub
+# ---------------------------------------------------------------- stripe checkout (human card)
+
+# Route B (2026-12-08): the node owns per-track / per-album card checkout
+# via Stripe Checkout Sessions. Route A was ruled out the same day: the
+# Base44 Vault bundle contains no code that reads a ?track= / ?album=
+# query param, so a per-track Vault URL would land on the generic Vault
+# with nothing pre-selected — a fake per-track route. The room catalog
+# links point at GET /pay/card?track_id=<slug> / ?album_id=<slug> instead.
+# Until STRIPE_SECRET_KEY is set (Fly secret, entered by the owner — the
+# key lives in the Stripe account behind the Vault, not in this repo),
+# /pay/card falls back to the Vault homepage exactly as before, so
+# nothing breaks while the key is missing. Once the key is set, the same
+# links become real per-item Stripe Checkout links with no further deploy.
+
+STRIPE_API_URL = "https://api.stripe.com/v1"
+ROOM_CATALOG_URL = "https://lgda-technologies.github.io/lgda-room/#catalog"
+
+
+def _stripe_api(method: str, path: str, data: dict | None = None) -> dict:
+    """One Stripe API call, secret-key auth, no stripe SDK dependency.
+
+    Raises HTTPException(502) on transport or Stripe API errors. Never
+    logs or returns the secret key.
+    """
+    headers = {"User-Agent": "lgda-music-node/2.5.0"}
+    try:
+        with httpx.Client(timeout=30, headers=headers,
+                          auth=(STRIPE_SECRET_KEY, "")) as client:
+            if method == "GET":
+                resp = client.get(f"{STRIPE_API_URL}{path}")
+            else:
+                resp = client.post(f"{STRIPE_API_URL}{path}", data=data or {})
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Stripe checkout unavailable: {exc}")
+    try:
+        body = resp.json()
+    except Exception:
+        body = {}
+    if not resp.is_success:
+        err = (body.get("error") or {}).get("message")
+        raise HTTPException(
+            502, f"Stripe checkout failed: {err or f'HTTP {resp.status_code}'}")
+    return body
+
+
+def _stripe_checkout_create(track_id: Optional[str] = None,
+                            album_id: Optional[str] = None,
+                            idempotency_key: Optional[str] = None) -> dict:
+    """Create a Stripe Checkout Session for one track ($5.99) or one
+    album ($14.99). Amounts come from the catalog, never from the caller.
+    Returns the session dict (id + url). 404 on unknown ids, 400 unless
+    exactly one of track_id / album_id is given."""
+    if track_id and album_id:
+        raise HTTPException(400, "Pass exactly one of track_id / album_id.")
+    if album_id:
+        item = album_or_404(album_id)
+        kind, slug, label = "album", album_id, item["title"]
+        amount_cents = int(round(ALBUM_PRICE_USD * 100))
+    elif track_id:
+        item = track_or_404(track_id)
+        kind, slug, label = "track", track_id, item["title"]
+        amount_cents = int(round(TRACK_PRICE_USD * 100))
+    else:
+        raise HTTPException(400, "Pass track_id or album_id.")
+    data = {
+        "mode": "payment",
+        "line_items[0][price_data][currency]": "usd",
+        "line_items[0][price_data][unit_amount]": str(amount_cents),
+        "line_items[0][price_data][product_data][name]":
+            f"LGDA — {label} ({kind})",
+        "line_items[0][price_data][product_data][description]":
+            "Single-buyer license; LGDA keeps masters and copyright. "
+            "Wellness music, not a medical device.",
+        "line_items[0][quantity]": "1",
+        "success_url": (
+            f"{BASE_URL}/pay/success?session_id={{CHECKOUT_SESSION_ID}}"
+            f"&{kind}_id={slug}"),
+        "cancel_url": ROOM_CATALOG_URL,
+        "metadata[kind]": kind,
+        "metadata[track_id]": track_id or "",
+        "metadata[album_id]": album_id or "",
+    }
+    headers_extra = {}
+    if idempotency_key:
+        headers_extra["Idempotency-Key"] = idempotency_key
+    # Idempotency-Key goes on the request, not in the form body.
+    if headers_extra:
+        return _stripe_api_with_headers("POST", "/checkout/sessions", data,
+                                        headers_extra)
+    return _stripe_api("POST", "/checkout/sessions", data)
+
+
+def _stripe_api_with_headers(method: str, path: str, data: dict,
+                             extra_headers: dict) -> dict:
+    headers = {"User-Agent": "lgda-music-node/2.5.0", **extra_headers}
+    try:
+        with httpx.Client(timeout=30, headers=headers,
+                          auth=(STRIPE_SECRET_KEY, "")) as client:
+            resp = client.post(f"{STRIPE_API_URL}{path}", data=data)
+    except httpx.HTTPError as exc:
+        raise HTTPException(502, f"Stripe checkout unavailable: {exc}")
+    try:
+        body = resp.json()
+    except Exception:
+        body = {}
+    if not resp.is_success:
+        err = (body.get("error") or {}).get("message")
+        raise HTTPException(
+            502, f"Stripe checkout failed: {err or f'HTTP {resp.status_code}'}")
+    return body
+
 
 class PayStripeRequest(BaseModel):
-    session_id: str = Field(pattern=r"^[A-Za-z0-9._:-]+$", min_length=1, max_length=128)
+    session_id: Optional[str] = Field(
+        default=None, pattern=r"^[A-Za-z0-9._:-]+$", min_length=1, max_length=128)
     agent_id: Optional[str] = Field(default=None, max_length=256)
     track_id: Optional[str] = None
     album_id: Optional[str] = None
@@ -1729,18 +1845,33 @@ class PayStripeRequest(BaseModel):
 def pay_card(track_id: Optional[str] = Query(default=None), album_id: Optional[str] = Query(default=None)):
     """Human card checkout handoff.
 
-    The live card checkout is the LGDA Vault (Stripe Checkout). Track
-    card checkout is $5.99 there and album card checkout is $14.99.
+    With STRIPE_SECRET_KEY set: creates a Stripe Checkout Session for
+    that one track ($5.99) / album ($14.99) and 303-redirects the buyer
+    to it. Without the key: validates the ids, then 307-redirects to
+    the LGDA Vault homepage exactly as before (bare /pay/card does the
+    same). The key is a Fly secret the owner sets; it is not in this repo.
     """
     if album_id:
         album_or_404(album_id)
     if track_id:
         track_or_404(track_id)
-    return RedirectResponse(CARD_CHECKOUT_URL, status_code=307)
+    if not STRIPE_SECRET_KEY:
+        return RedirectResponse(CARD_CHECKOUT_URL, status_code=307)
+    session = _stripe_checkout_create(track_id=track_id, album_id=album_id)
+    url = session.get("url")
+    if not url:
+        raise HTTPException(502, "Stripe checkout session has no URL.")
+    return RedirectResponse(url, status_code=303)
 
 
 @app.post("/pay/stripe", tags=["stripe"])
 def pay_stripe(req: PayStripeRequest):
+    """Create a Stripe Checkout Session for one track / album.
+
+    Body: {track_id} or {album_id} (exactly one). Without
+    STRIPE_SECRET_KEY this returns {enabled: false} and points at the
+    Vault, as before — it never takes money it cannot settle.
+    """
     if not STRIPE_SECRET_KEY:
         return JSONResponse(status_code=200, content={
             "enabled": False,
@@ -1748,9 +1879,87 @@ def pay_stripe(req: PayStripeRequest):
             "card_checkout": "Human card checkout is live through the LGDA Vault for $5.99 tracks and $14.99 albums.",
             "error": "Direct Stripe checkout is not configured on this node. Use /pay/card for human card checkout or x402 (USDC) for agent checkout.",
         })
-    # Keys present but direct catalog checkout is not implemented yet —
-    # do not silently take money for the wrong thing.
-    raise HTTPException(501, "Direct Stripe checkout for catalog purchases is not yet implemented in v2; use /pay/card or x402.")
+    session = _stripe_checkout_create(
+        track_id=req.track_id, album_id=req.album_id,
+        idempotency_key=req.idempotency_key)
+    kind = "album" if req.album_id else "track"
+    amount = ALBUM_PRICE_USD if req.album_id else TRACK_PRICE_USD
+    return {
+        "enabled": True,
+        "checkout_url": session.get("url"),
+        "checkout_session_id": session.get("id"),
+        "track_id": req.track_id,
+        "album_id": req.album_id,
+        "kind": kind,
+        "amount_usd": amount,
+        "currency": "usd",
+        "success_url": (
+            f"{BASE_URL}/pay/success?session_id={{CHECKOUT_SESSION_ID}}"
+            f"&{kind}_id={req.album_id or req.track_id}"),
+        "cancel_url": ROOM_CATALOG_URL,
+        "note": (
+            "Human card checkout via Stripe Checkout. After payment, "
+            "GET /pay/success?session_id=... verifies it; POST "
+            "/verify-session with receipt_kind=purchase and "
+            "payment_tx=<checkout session id> returns the signed license "
+            "receipt. LGDA keeps masters and copyright."),
+    }
+
+
+@app.get("/pay/success", tags=["stripe"])
+def pay_success(session_id: str = Query(...),
+                track_id: Optional[str] = Query(default=None),
+                album_id: Optional[str] = Query(default=None)):
+    """Stripe Checkout success landing.
+
+    Verifies the Checkout Session with Stripe and reports the payment
+    proof. The Checkout Session id is the payment proof: record it as
+    payment_tx (payment_network=stripe, payment_rail=stripe-checkout)
+    in POST /verify-session with receipt_kind=purchase to get the
+    signed single-buyer license receipt. No file is served here — the
+    paid file + receipt step is verified by one real card test purchase
+    once the key is set.
+    """
+    if not STRIPE_SECRET_KEY:
+        return JSONResponse(status_code=503, content={
+            "paid": False,
+            "error": "Direct Stripe checkout is not configured on this node yet.",
+            "card_checkout_url": CARD_CHECKOUT_URL,
+        })
+    session = _stripe_api("GET", f"/checkout/sessions/{session_id}")
+    paid = session.get("payment_status") == "paid"
+    meta = session.get("metadata") or {}
+    item_track = track_id or meta.get("track_id") or None
+    item_album = album_id or meta.get("album_id") or None
+    if not paid:
+        return JSONResponse(status_code=200, content={
+            "paid": False,
+            "checkout_session_id": session.get("id"),
+            "payment_status": session.get("payment_status"),
+            "track_id": item_track,
+            "album_id": item_album,
+            "note": "Payment has not completed for this Checkout Session.",
+        })
+    body = {
+        "paid": True,
+        "checkout_session_id": session.get("id"),
+        "amount_total": session.get("amount_total"),
+        "currency": session.get("currency"),
+        "track_id": item_track,
+        "album_id": item_album,
+        "payment_tx": session.get("id"),
+        "payment_network": "stripe",
+        "payment_rail": "stripe-checkout",
+        "license": "single-buyer license; LGDA keeps masters and copyright",
+        "next": {
+            "receipt": "POST /verify-session with receipt_kind=purchase, "
+                       "payment_tx=<checkout session id>, "
+                       "payment_network=stripe, "
+                       "payment_rail=stripe-checkout, and the track_id / "
+                       "album_id — returns the signed license receipt.",
+        },
+    }
+    return JSONResponse(status_code=200, content=body)
 
 # ---------------------------------------------------------------- verify-session (v1-compatible shape)
 
@@ -2354,7 +2563,7 @@ def manifest() -> dict:
                 x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC),
             ],
             "facilitator": X402_FACILITATOR_URL,
-            "stripe": {"enabled": False},
+            "stripe": {"enabled": bool(STRIPE_SECRET_KEY)},
         },
         "catalog": {
             "tracks": len(TRACKS),
@@ -2367,7 +2576,9 @@ def manifest() -> dict:
             "catalog": {"url": f"{BASE_URL}/catalog", "method": "GET"},
             "stream": {"url": f"{BASE_URL}/stream", "methods": ["GET", "POST"], "paywalled": True, "mimeType": "audio/mpeg"},
             "play": {"url": f"{BASE_URL}/play", "methods": ["GET", "POST"], "paywalled": True, "mimeType": "audio/mpeg"},
-            "pay_stripe": {"url": f"{BASE_URL}/pay/stripe", "method": "POST", "enabled": False},
+            "pay_stripe": {"url": f"{BASE_URL}/pay/stripe", "method": "POST", "enabled": bool(STRIPE_SECRET_KEY)},
+            "pay_card": {"url": f"{BASE_URL}/pay/card", "method": "GET", "note": "Human card checkout: per-track /pay/card?track_id=<slug> or per-album /pay/card?album_id=<slug>; Stripe Checkout when STRIPE_SECRET_KEY is set, Vault homepage fallback otherwise."},
+            "pay_success": {"url": f"{BASE_URL}/pay/success", "method": "GET", "note": "Stripe Checkout success landing; verifies the session and reports the payment proof (Checkout Session id)."},
             "verify_session": {"url": f"{BASE_URL}/verify-session", "method": "POST", "paywalled": False},
             "receipt_key": {"url": f"{BASE_URL}/.well-known/receipt-key", "method": "GET"},
             "x402_manifest": {"url": f"{BASE_URL}/.well-known/x402", "method": "GET"},

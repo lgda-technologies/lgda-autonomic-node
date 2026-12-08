@@ -212,7 +212,9 @@ Ed25519-signed receipt as proof of license — no receipt, no license.
 | `GET\|POST /stream` | x402-paywalled MP3 (see above) |
 | `GET\|POST /play` | $0.05 single session play: one track, one play, no ownership, no token; signed outcome receipt via `/verify-session` |
 | `POST /verify-session` | Signed HRV receipt (v1-compatible shape + optional `track_id`/`album_id`/`receipt_kind`); purchase receipts prove the license, `receipt_kind: "play"` receipts prove the measured outcome only |
-| `POST /pay/stripe` | Stub: `{"enabled": false}` until Stripe is implemented |
+| `POST /pay/stripe` | Stripe Checkout Sessions for one track ($5.99) / album ($14.99); `{"enabled": false}` + Vault fallback until `STRIPE_SECRET_KEY` is set as a Fly secret |
+| `GET /pay/card?track_id=<slug>` / `?album_id=<slug>` | Human card checkout: 303 to the Stripe Checkout URL when the key is set, 307 to the Vault homepage otherwise (bare `/pay/card` → Vault) |
+| `GET /pay/success?session_id=<id>` | Verifies the Checkout Session with Stripe; reports the payment proof (Checkout Session id = payment_tx for the signed purchase receipt) |
 | `GET /.well-known/receipt-key` | Ed25519 public key (JWK) |
 | `GET /.well-known/x402`, `/.well-known/x402.json` | x402 discovery manifest (paid endpoints) |
 | `GET /.well-known/x402-trust.txt` | x402 Trust provider key (P-256) |
@@ -372,8 +374,13 @@ all 27 audio files loaded.
    Session ("Play Intervention") without login or payment. That
    undercuts paid agent sales; the owner may want to gate Session
    playback behind purchase.
-6. **Stripe.** `/pay/stripe` is a stub. Does the owner want Stripe
-   checkout for agents, or x402-only?
+6. **Stripe.** `/pay/stripe` is implemented (Route B, 2026-12-08): per-track
+   / per-album Stripe Checkout Sessions, with the Vault homepage as
+   fallback until `STRIPE_SECRET_KEY` is set as a Fly secret. Route A
+   (per-track Vault URLs) was ruled out — the Vault bundle has no code
+   that reads a `?track=` param. The key lives in the Stripe account
+   behind the Vault; the owner sets it. Until then the room Own links
+   (which point at `/pay/card?track_id=…`) land on the Vault homepage.
 7. **"Clinically calibrated" wording.** The Vault page says this while
    the site also says "not a medical device". Agent listings say
    "wellness music" only. Consider fixing the Vault wording too.
