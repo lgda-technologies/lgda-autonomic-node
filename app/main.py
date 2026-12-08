@@ -1632,6 +1632,17 @@ def _play(track_id: Optional[str], session_id: Optional[str],
         raise HTTPException(503, "audio file not yet loaded for this track")
     settled = settle_payment(payment_payload, requirements, version)
     payment_tx = settled.get("transaction") or settled.get("txHash")
+    # Phase 1 (preference signal): persist the settled play so POST
+    # /prefer can verify it. Starts empty at deploy; the two Dec 3
+    # canary payments predate this ledger and can never prefer.
+    # Citizen credit plays never reach here (no payment_tx, no payer).
+    if payment_tx:
+        _record_settled_play(
+            payer=settled.get("payer") or "",
+            track_id=track_id,
+            session_id=session_id,
+            payment_tx=payment_tx,
+        )
     response = FileResponse(path, media_type="audio/mpeg", filename=f"{track_id}.mp3")
     response.headers["X-LGDA-Session-Play"] = "single-use"
     # Settlement confirmation in both dialects (base64 JSON), as on
@@ -2071,12 +2082,18 @@ def receipt_next_action(kind: str, track_ids: list) -> dict:
         "call": "https://lgda-technologies.github.io/lgda-room/proof.html",
         "note": "Public proof index: receipt kinds, quality gates, and aggregate counts. No session is listed without a signed receipt.",
     }
+    prefer = {
+        "action": "prefer_track",
+        "call": f"POST {BASE_URL}/prefer",
+        "price_usdc": "0.00",
+        "note": "Liked this track? Record it with your settled play's payment_tx. One like per track; it is public and counts toward the track's most-liked ranking. Not a purchase, not a license.",
+    }
     if kind == "purchase":
         steps = [repeat, pilot, proof]
     elif kind == "cohort":
         steps = [repeat, ownership, pilot, proof]
     else:  # play
-        steps = [repeat, ownership, cohort, pilot, proof]
+        steps = [repeat, prefer, ownership, cohort, pilot, proof]
     return {"relay": "receipt-relay-v1", "steps": steps}
 
 
@@ -2143,6 +2160,222 @@ def verify_session(req: VerifySessionRequest):
     if req.album_id and req.album_id not in ALBUMS:
         raise HTTPException(404, f"Unknown album_id: {req.album_id}")
     return build_receipt(req)
+
+# ---------------------------------------------------------------- agent preference signal
+#
+# A preference is a node-signed, publicly countable record that a
+# specific agent (the wallet that paid) liked a specific track AFTER
+# a settled $0.05 play. One signal only: like. No stars, no text, no
+# dislike. It grants nothing: no file, no ownership, no license, and
+# it is never counted as a sale or revenue. Counts are always derived
+# from the ledger, never asserted.
+#
+# Anti-gaming (load-bearing, not optional):
+#  1. No settled play, no preference: POST /prefer looks the
+#     payment_tx up in the settled-play ledger; unknown -> 422.
+#     Citizen credit plays produce no payment_tx and no payer, so
+#     they can never prefer. The two Dec 3 canary payments predate
+#     this ledger, which starts empty at deploy.
+#  2. One preference per payer per track: duplicate -> 409.
+#  3. Each preference costs $0.05 of real money: faking 100
+#     preferences costs $5.00 paid to LGDA. Wallets are cheap, so
+#     this is not impossible to Sybil — but it is not free.
+#  4. Max 10 POST /prefer attempts per payer per day (rejected
+#     attempts count too) -> 429 past the cap.
+#  5. "Most-liked" language only at >= 5 preferences from 5 distinct
+#     payers. Below 5, show the count and nothing else.
+
+SETTLED_PLAYS_FILE = Path(
+    os.environ.get("SETTLED_PLAYS_FILE", ROOT / "data" / "settled_plays.json")
+)
+PREFERENCE_LEDGER_FILE = Path(
+    os.environ.get("PREFERENCE_LEDGER_FILE", ROOT / "data" / "preference_ledger.json")
+)
+PREFERENCE_DAILY_ATTEMPT_CAP = 10
+PREFERENCE_MOST_LIKED_THRESHOLD = 5
+_settled_plays_lock = threading.Lock()
+_preference_lock = threading.Lock()
+
+
+def _settled_plays_load() -> dict:
+    if SETTLED_PLAYS_FILE.exists():
+        try:
+            data = json.loads(SETTLED_PLAYS_FILE.read_text())
+            if isinstance(data, dict):
+                data.setdefault("plays", [])
+                return data
+        except Exception:
+            pass
+    return {"plays": []}
+
+
+def _settled_plays_save(data: dict) -> None:
+    SETTLED_PLAYS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = SETTLED_PLAYS_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(SETTLED_PLAYS_FILE)
+
+
+def _record_settled_play(payer: str, track_id: str, session_id: str, payment_tx: str) -> None:
+    """Append one settled $0.05 play. Idempotent on payment_tx: the
+    same transaction is never recorded twice."""
+    with _settled_plays_lock:
+        data = _settled_plays_load()
+        if any(p.get("payment_tx") == payment_tx for p in data["plays"]):
+            return
+        data["plays"].append({
+            "payer": payer,
+            "track_id": track_id,
+            "session_id": session_id,
+            "payment_tx": payment_tx,
+            "settled_at": int(time.time()),
+        })
+        _settled_plays_save(data)
+
+
+def _find_settled_play(payment_tx: str) -> Optional[dict]:
+    for p in _settled_plays_load()["plays"]:
+        if p.get("payment_tx") == payment_tx:
+            return p
+    return None
+
+
+def _preference_ledger_load() -> dict:
+    if PREFERENCE_LEDGER_FILE.exists():
+        try:
+            data = json.loads(PREFERENCE_LEDGER_FILE.read_text())
+            if isinstance(data, dict):
+                data.setdefault("preferences", [])
+                data.setdefault("attempts", {})
+                return data
+        except Exception:
+            pass
+    return {"preferences": [], "attempts": {}}
+
+
+def _preference_ledger_save(data: dict) -> None:
+    PREFERENCE_LEDGER_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PREFERENCE_LEDGER_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2))
+    tmp.replace(PREFERENCE_LEDGER_FILE)
+
+
+def _preference_counts() -> dict:
+    counts = {track_id: 0 for track_id in TRACKS}
+    for pref in _preference_ledger_load()["preferences"]:
+        if pref.get("track_id") in counts:
+            counts[pref["track_id"]] += 1
+    return counts
+
+
+class PreferenceRequest(BaseModel):
+    agent_id: str = Field(min_length=1, max_length=256)
+    track_id: str = Field(min_length=1, max_length=128)
+    session_id: str = Field(min_length=1, max_length=128)
+    payment_tx: str = Field(min_length=1, max_length=256)
+    play_receipt: Optional[dict] = Field(default=None)
+
+
+@app.post("/prefer", tags=["preferences"], status_code=201)
+def prefer_track(req: PreferenceRequest):
+    if req.track_id not in TRACKS:
+        raise HTTPException(404, f"Unknown track_id: {req.track_id}")
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    with _preference_lock:
+        settled = _find_settled_play(req.payment_tx)
+        # Rate-limit key is the payer when known, else the payment_tx
+        # itself (so probing with unknown transactions is throttled
+        # too). Rejected attempts count toward the cap.
+        rate_key = settled["payer"] if settled else f"tx:{req.payment_tx}"
+        ledger = _preference_ledger_load()
+        attempts = ledger["attempts"].setdefault(rate_key, {})
+        todays = attempts.get(today, 0)
+        if todays >= PREFERENCE_DAILY_ATTEMPT_CAP:
+            raise HTTPException(429, "Daily preference-attempt cap reached")
+        attempts[today] = todays + 1
+        if settled is None:
+            _preference_ledger_save(ledger)
+            raise HTTPException(422, "No settled play for this payment_tx")
+        if settled.get("track_id") != req.track_id:
+            _preference_ledger_save(ledger)
+            raise HTTPException(422, "track_id does not match the settled play")
+        if settled.get("session_id") != req.session_id:
+            _preference_ledger_save(ledger)
+            raise HTTPException(422, "session_id does not match the settled play")
+        if req.play_receipt is not None:
+            receipt = req.play_receipt.get("receipt") if isinstance(req.play_receipt, dict) else None
+            signature = req.play_receipt.get("signature_b64") if isinstance(req.play_receipt, dict) else None
+            if (
+                not isinstance(receipt, dict)
+                or not isinstance(signature, str)
+                or receipt.get("receipt_kind") != "play"
+                or not RECEIPT_KEY.verify(receipt, signature)
+            ):
+                _preference_ledger_save(ledger)
+                raise HTTPException(422, "play_receipt signature does not verify")
+            if receipt.get("payment_tx") and receipt["payment_tx"] != req.payment_tx:
+                _preference_ledger_save(ledger)
+                raise HTTPException(422, "play_receipt payment_tx does not match")
+            if receipt.get("track_ids") and req.track_id not in receipt["track_ids"]:
+                _preference_ledger_save(ledger)
+                raise HTTPException(422, "play_receipt track does not match")
+        payer = settled.get("payer") or ""
+        if any(
+            p.get("payer") == payer and p.get("track_id") == req.track_id
+            for p in ledger["preferences"]
+        ):
+            _preference_ledger_save(ledger)
+            raise HTTPException(409, "Preference already recorded for this payer and track")
+        preference = {
+            "receipt_type": "preference",
+            "node": "lgda-autonomic-node",
+            "version": "2.5.0",
+            "agent_id": req.agent_id,
+            "payer": payer,
+            "track_id": req.track_id,
+            "session_id": req.session_id,
+            "payment_tx": req.payment_tx,
+            "signal": "like",
+            "issued_at": int(time.time()),
+        }
+        ledger["preferences"].append(preference)
+        _preference_ledger_save(ledger)
+    return {
+        "preference": preference,
+        "signature_b64": RECEIPT_KEY.sign(preference),
+        "key_id": RECEIPT_KEY.key_id,
+        "canonicalization": "json:sort_keys,compact,utf8",
+    }
+
+
+@app.get("/preferences", tags=["preferences"])
+def preferences_all():
+    counts = _preference_counts()
+    total = sum(counts.values())
+    return {
+        **counts,
+        "total_preferences": total,
+        "most_liked": [
+            track_id for track_id, n in counts.items()
+            if n >= PREFERENCE_MOST_LIKED_THRESHOLD
+        ],
+    }
+
+
+@app.get("/preferences/{track_id}", tags=["preferences"])
+def preferences_for_track(track_id: str):
+    if track_id not in TRACKS:
+        raise HTTPException(404, f"Unknown track_id: {track_id}")
+    payers = [
+        p["payer"] for p in _preference_ledger_load()["preferences"]
+        if p.get("track_id") == track_id
+    ]
+    return {
+        "track_id": track_id,
+        "preferences": len(payers),
+        "payers": payers,
+        "most_liked": len(payers) >= PREFERENCE_MOST_LIKED_THRESHOLD,
+    }
 
 # ---------------------------------------------------------------- citizen loop (work credits)
 #
@@ -2490,7 +2723,7 @@ TOOLS = [
     {
         "name": "play_track_session",
         "title": "Play one calm music track for a single session",
-        "description": "Play a single calm music track once as focus music in an HRV measured session ($0.05 USDC via x402 v2 or v1), including when a user asks for music to calm down. One play, no ownership: no file is kept and no session token is issued. Returns the play URL and x402 payment requirements; GET the URL with a PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1) header to receive the MP3 once. After the session, POST pre/post telemetry to /verify-session with receipt_kind=play for a signed outcome receipt (measured outcome only, not a license). To own the track instead, use purchase_track ($5.99).",
+        "description": "Play a single calm music track once as focus music in an HRV measured session ($0.05 USDC via x402 v2 or v1), including when a user asks for music to calm down. One play, no ownership: no file is kept and no session token is issued. Returns the play URL and x402 payment requirements; GET the URL with a PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1) header to receive the MP3 once. After the session, POST pre/post telemetry to /verify-session with receipt_kind=play for a signed outcome receipt (measured outcome only, not a license). If you liked the track, POST /prefer with the settled payment_tx to record your like. To own the track instead, use purchase_track ($5.99).",
         "inputSchema": {
             "type": "object",
             "properties": {
