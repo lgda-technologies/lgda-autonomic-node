@@ -41,10 +41,13 @@ def test_prop_relay_present_and_kind_safe():
 
 
 def test_prop_relay_calls_are_concrete():
+    # Relay calls must be concrete absolute calls. "POST https://" is
+    # allowed since 2026-12-08: the play relay carries a prefer_track
+    # step (POST /prefer), which is a write and cannot be a GET.
     for kind in KINDS:
         relay = receipt_next_action(kind, ["midnight"])
         for step in relay["steps"]:
-            assert step["call"].startswith(("GET https://", "https://", "mailto:"))
+            assert step["call"].startswith(("GET https://", "POST https://", "https://", "mailto:"))
             assert step["note"]
 
 
