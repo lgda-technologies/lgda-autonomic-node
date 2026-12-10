@@ -1,5 +1,7 @@
 # LGDA Autonomic Pacing Node — v2
 
+LGDA Technologies claims its Anchor Terminal listing: https://www.anchorterminal.com/tools/lgda-autonomic-node
+
 [![LGDA Autonomic Pacing Node MCP connector](https://glama.ai/mcp/connectors/io.github.lgda-technologies/lgda-autonomic-node/badges/score.svg)](https://glama.ai/mcp/connectors/io.github.lgda-technologies/lgda-autonomic-node)
 [![LGDA Autonomic Pacing Node on Anchor Terminal](https://www.anchorterminal.com/badges/lgda-autonomic-node.svg)](https://www.anchorterminal.com/tools/lgda-autonomic-node)
 [![LGDA Autonomic Node MCP server](https://mcprush.com/badge/lgda-autonomic-node-mcp/card.svg)](https://mcprush.com/to/lgda-autonomic-node-mcp?ref=badge)
