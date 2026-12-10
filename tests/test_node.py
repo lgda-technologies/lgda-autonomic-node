@@ -72,7 +72,7 @@ def test_manifest_tools_exist():
     m = r.json()
     assert m["schema_version"] == "lgda-mcp-manifest/1"
     assert m["name"] == "lgda-autonomic-node"
-    assert m["version"] == "2.5.3"
+    assert m["version"] == "2.5.4"
     names = {t["name"] for t in m["tools"]}
     assert names == {
         "list_catalog",
@@ -145,7 +145,7 @@ def test_healthz():
     r = client.get("/healthz")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
-    assert r.json()["version"] == "2.5.3"
+    assert r.json()["version"] == "2.5.4"
     assert r.json()["x402_versions"] == [1, 2]
     assert r.json()["tracks"] == 27
     assert r.json()["audio_files_loaded"] == 0  # test audio dir is empty
@@ -347,6 +347,60 @@ def test_402_dual_serve_v1_body_v2_header():
         assert acc["extra"] == {"name": "USDC", "version": "2"}
     finally:
         audio.unlink(missing_ok=True)
+
+
+# ---------------------------------------------------------------- v2.5.4 CORS
+def test_options_preflight_returns_204_with_cors():
+    """v2.5.4: a browser agent's OPTIONS preflight is answered 204
+    with CORS headers, so it can proceed to the cross-origin call."""
+    r = client.options(
+        "/play",
+        headers={
+            "Origin": "https://example.com",
+            "Access-Control-Request-Method": "GET",
+            "Access-Control-Request-Headers": "X-PAYMENT",
+        },
+    )
+    assert r.status_code == 204
+    assert r.headers["access-control-allow-origin"] == "*"
+    assert "GET" in r.headers["access-control-allow-methods"]
+    assert "POST" in r.headers["access-control-allow-methods"]
+    assert "OPTIONS" in r.headers["access-control-allow-methods"]
+    assert "X-PAYMENT" in r.headers["access-control-allow-headers"]
+    assert "PAYMENT-SIGNATURE" in r.headers["access-control-allow-headers"]
+
+
+def test_402_carries_cors_headers():
+    """v2.5.4: every 402 carries Access-Control-Allow-Origin: * and
+    exposes PAYMENT-REQUIRED, so a browser agent can read the
+    payment challenge. The 402 body/header themselves are unchanged."""
+    for path, params in [
+        ("/play", {"track_id": "midnight", "session_id": "cors1"}),
+        ("/check-in", {"track_id": "midnight", "session_id": "cors2", "agent_id": "cors-agent"}),
+        ("/stream", {"track_id": "midnight", "session_id": "cors3"}),
+    ]:
+        r = client.get(path, params=params, headers={"Origin": "https://example.com"})
+        assert r.status_code == 402, path
+        assert r.headers["access-control-allow-origin"] == "*", path
+        assert "PAYMENT-REQUIRED" in r.headers["access-control-expose-headers"], path
+        assert "payment-required" in r.headers, path
+
+
+def test_receipt_key_carries_cors():
+    """v2.5.4: the public receipt key is fetchable cross-origin, so
+    the public receipt verifier page (GitHub Pages) can verify a
+    receipt in the browser."""
+    r = client.get("/.well-known/receipt-key", headers={"Origin": "https://example.com"})
+    assert r.status_code == 200
+    assert r.headers["access-control-allow-origin"] == "*"
+
+
+def test_non_402_responses_untouched_by_cors():
+    """v2.5.4: CORS is scoped to OPTIONS + 402s + the receipt key;
+    a plain 200 does not gain an Access-Control-Allow-Origin header."""
+    r = client.get("/healthz")
+    assert r.status_code == 200
+    assert "access-control-allow-origin" not in r.headers
 
 
 def test_402_extra_name_per_network():
@@ -692,7 +746,7 @@ def test_server_card_and_ai_catalog():
     assert card["$schema"] == "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
     assert card["name"] == "io.github.lgda-technologies/lgda-autonomic-node"
     assert card["name"].count("/") == 1
-    assert card["version"] == "2.5.3"
+    assert card["version"] == "2.5.4"
     assert len(card["description"]) <= 100
     assert card["remotes"][0]["type"] == "streamable-http"
     assert card["remotes"][0]["url"] == "https://lgda-music.fly.dev/mcp"
@@ -749,7 +803,7 @@ def test_openapi_x_guidance_and_x_payment_info():
     spec = client.get("/openapi.json").json()
     assert "x-guidance" in spec["info"]
     assert "402" in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.3"
+    assert spec["info"]["version"] == "2.5.4"
     for method in ["get", "post"]:
         op = spec["paths"]["/stream"][method]
         pay = op["x-payment-info"]
@@ -987,7 +1041,7 @@ def test_play_sweeper_wording_v251():
     spec = client.get("/openapi.json").json()
     assert sw.lower() in spec["info"]["description"].lower()
     assert sw.lower() in spec["info"]["x-guidance"].lower()
-    assert spec["info"]["version"] == "2.5.3"
+    assert spec["info"]["version"] == "2.5.4"
 
 
 def test_well_known_x402_manifest_includes_session_plays():
@@ -1105,7 +1159,7 @@ def test_play_repeatable_wording_v252():
     spec = client.get("/openapi.json").json()
     assert REPEAT_SENTENCE in spec["info"]["description"]
     assert REPEAT_SENTENCE in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.3"
+    assert spec["info"]["version"] == "2.5.4"
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tool = next(t for t in r.json()["result"]["tools"] if t["name"] == "play_track_session")
     assert REPEAT_SENTENCE in tool["description"]

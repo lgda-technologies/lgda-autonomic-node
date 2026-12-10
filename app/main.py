@@ -71,6 +71,15 @@ What changed from v1 (see README.md for the full list):
   (consecutive UTC days with a run, ending at the most recent run
   day). No new endpoint, no scheduler, no pull, no new data
   collection, no new storage, no price/payment change.
+- v2.5.4 adds CORS for browser agents: every OPTIONS request is
+  answered 204 with Access-Control-Allow-Origin: *, and every 402
+  carries Access-Control-Allow-Origin: * plus
+  Access-Control-Expose-Headers: PAYMENT-REQUIRED, so a browser
+  agent can preflight and read the 402's payment challenge. The
+  public receipt key at /.well-known/receipt-key carries the same
+  Allow-Origin so the public receipt verifier page can fetch it
+  cross-origin. No credentials, no price/payment/settlement change,
+  no new endpoint.
 
 Wording: "wellness music". Not a medical device; rPPG-derived HRV
 values are estimates; for research and educational use only.
@@ -214,7 +223,7 @@ SESSION_PLAY_PRICE_USD = 0.05
 SESSION_PLAY_PRICE_ATOMIC = 50_000  # $0.05, 6-decimal USDC
 SESSION_TOKEN_TTL_S = 24 * 3600
 
-# Repeatable daily measured session (v2.5.3): the same $0.05 play can
+# Repeatable daily measured session (v2.5.4): the same $0.05 play can
 # run again on another day, with a different track, each run with its
 # own signed receipt. No subscription, no account, no stored payment.
 REPEATABLE_SESSION_SENTENCE = (
@@ -397,9 +406,70 @@ app = FastAPI(
         "music evidence and signed HRV session receipts. "
         + DISCLAIMER
     ),
-    version="2.5.3",
+    version="2.5.4",
     contact={"name": "LGDA Technologies", "email": "solheefinery@gmail.com"},
 )
+
+
+class _Cors402Middleware:
+    """CORS for browser agents (v2.5.4).
+
+    A browser agent preflights a cross-origin x402 call with
+    OPTIONS and cannot read a 402's PAYMENT-REQUIRED header unless
+    the response carries Access-Control-Allow-Origin. So: answer
+    every OPTIONS with 204 + CORS headers, and add
+    Access-Control-Allow-Origin: * (plus Expose-Headers for
+    PAYMENT-REQUIRED) to every 402. The public receipt key at
+    /.well-known/receipt-key gets the same Allow-Origin, because
+    the public receipt verifier page (GitHub Pages) fetches it
+    cross-origin to verify a receipt in the browser. Pure ASGI,
+    no dependency. No credentials, no price/payment/settlement
+    change, no new endpoint; other responses are untouched.
+    """
+
+    CORS_PREFLIGHT_HEADERS = [
+        (b"access-control-allow-origin", b"*"),
+        (b"access-control-allow-methods", b"GET, POST, OPTIONS"),
+        (b"access-control-allow-headers",
+         b"Content-Type, Authorization, X-PAYMENT, PAYMENT-SIGNATURE"),
+        (b"access-control-max-age", b"86400"),
+    ]
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        if scope["method"] == "OPTIONS":
+            await send({
+                "type": "http.response.start",
+                "status": 204,
+                "headers": list(self.CORS_PREFLIGHT_HEADERS),
+            })
+            await send({"type": "http.response.body", "body": b""})
+            return
+
+        async def _send(message):
+            if message["type"] == "http.response.start":
+                is_402 = message["status"] == 402
+                is_receipt_key = (
+                    message["status"] == 200
+                    and scope.get("path") == "/.well-known/receipt-key"
+                )
+                if is_402 or is_receipt_key:
+                    headers = list(message.get("headers", []))
+                    headers.append((b"access-control-allow-origin", b"*"))
+                    if is_402:
+                        headers.append((b"access-control-expose-headers", b"PAYMENT-REQUIRED"))
+                    message["headers"] = headers
+            await send(message)
+
+        await self.app(scope, receive, _send)
+
+
+app.add_middleware(_Cors402Middleware)
 
 
 _orig_openapi = app.openapi
@@ -644,7 +714,7 @@ def _facilitator_post(path: str, payload: dict) -> dict:
     # which 403s urllib's default "Python-urllib/3.12" User-Agent.
     # Verified 2026-11-17: this UA passes, urllib's does not.
     rail = _FACILITATOR_OVERRIDE.get() or FACILITATORS[0]
-    headers = {"User-Agent": "lgda-music-node/2.5.3"}
+    headers = {"User-Agent": "lgda-music-node/2.5.4"}
     if rail.get("auth") == "cdp-jwt":
         headers["Authorization"] = "Bearer " + _cdp_jwt(
             "POST", "/platform/v2/x402" + path)
@@ -804,7 +874,7 @@ def album_or_404(album_id: str) -> dict:
 
 HOMEPAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>LGDA Autonomic Pacing Node</title></head><body>
-<h1>LGDA Autonomic Pacing Node (v2.5.3)</h1>
+<h1>LGDA Autonomic Pacing Node (v2.5.4)</h1>
 <p>Machine-readable front door for the LGDA Technologies wellness music
 catalog — 27 tracks across 9 albums. AI agents discover this node via
 the <a href="/mcp">MCP manifest</a>, pay per track ($5.99) or album
@@ -841,7 +911,7 @@ def healthz():
     loaded = sum(1 for t in TRACKS if audio_path(t).exists())
     return {
         "status": "ok",
-        "version": "2.5.3",
+        "version": "2.5.4",
         "tracks": len(TRACKS),
         "albums": len(ALBUMS),
         "audio_files_loaded": loaded,
@@ -1033,7 +1103,7 @@ def x402_manifest() -> dict:
                     "description": "MP3 audio file (single play; no file is kept)",
                 },
             })
-    # Daily measured check-in resources (v2.5.3): one per track at
+    # Daily measured check-in resources (v2.5.4): one per track at
     # $0.05 on /check-in — the named scheduler pattern. Same price
     # and no-ownership terms as /play; each settled run is recorded
     # in the per-agent repeat ledger (GET /check-in/history).
@@ -1186,7 +1256,7 @@ def server_card() -> dict:
     return {
         "$schema": SERVER_CARD_SCHEMA,
         "name": "io.github.lgda-technologies/lgda-autonomic-node",
-        "version": "2.5.3",
+        "version": "2.5.4",
         "title": "LGDA Autonomic Pacing Node",
         "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
         "websiteUrl": BASE_URL,
@@ -1299,7 +1369,7 @@ def agent_card() -> dict:
             "founder": "Tahmire Robinson",
             "url": "https://lgda-technologies.github.io/lgda-room/",
         },
-        "version": "2.5.3",
+        "version": "2.5.4",
         "capabilities": {
             "streaming": False,
             "pushNotifications": False,
@@ -1950,7 +2020,7 @@ def _repeat_history(agent_id: str) -> dict:
     for r in runs:
         if r["track_id"] not in tracks:
             tracks.append(r["track_id"])
-    # v2.5.3 read-only hints, computed from the ledger only — no new
+    # v2.5.4 read-only hints, computed from the ledger only — no new
     # data collection, no new storage, no scheduler, no pull.
     now = int(time.time())
     # Runs settled in the last 7 days (rolling window).
@@ -2224,7 +2294,7 @@ def _stripe_api(method: str, path: str, data: dict | None = None) -> dict:
     Raises HTTPException(502) on transport or Stripe API errors. Never
     logs or returns the secret key.
     """
-    headers = {"User-Agent": "lgda-music-node/2.5.3"}
+    headers = {"User-Agent": "lgda-music-node/2.5.4"}
     try:
         with httpx.Client(timeout=30, headers=headers,
                           auth=(STRIPE_SECRET_KEY, "")) as client:
@@ -2294,7 +2364,7 @@ def _stripe_checkout_create(track_id: Optional[str] = None,
 
 def _stripe_api_with_headers(method: str, path: str, data: dict,
                              extra_headers: dict) -> dict:
-    headers = {"User-Agent": "lgda-music-node/2.5.3", **extra_headers}
+    headers = {"User-Agent": "lgda-music-node/2.5.4", **extra_headers}
     try:
         with httpx.Client(timeout=30, headers=headers,
                           auth=(STRIPE_SECRET_KEY, "")) as client:
@@ -2580,7 +2650,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         track_ids = list(ALBUMS[req.album_id]["track_ids"])
     receipt = {
         "node": "lgda-autonomic-node",
-        "version": "2.5.3",
+        "version": "2.5.4",
         "session_id": req.session_id,
         "agent_id": req.agent_id,
         "track_ids": track_ids,
@@ -2617,7 +2687,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         "disclaimer": DISCLAIMER,
         "next_action": receipt_next_action(req.receipt_kind, track_ids),
     }
-    # v2.5.3: a play outcome for a check-in session_id attaches its
+    # v2.5.4: a play outcome for a check-in session_id attaches its
     # RMSSD pre/post + delta to the matching repeat-ledger run.
     # No matching run -> no-op; /play and purchase receipts never
     # create ledger entries.
@@ -2808,7 +2878,7 @@ def prefer_track(req: PreferenceRequest):
         preference = {
             "receipt_type": "preference",
             "node": "lgda-autonomic-node",
-            "version": "2.5.3",
+            "version": "2.5.4",
             "agent_id": req.agent_id,
             "payer": payer,
             "track_id": req.track_id,
@@ -2949,7 +3019,7 @@ def citizen_register(req: CitizenRegisterRequest):
         "registration": _citizen_signed({
             "receipt_type": "citizen-registration",
             "node": "lgda-autonomic-node",
-            "version": "2.5.3",
+            "version": "2.5.4",
             "agent_id": req.agent_id,
             "role": citizen["role"],
             "issued_at": int(time.time()),
@@ -2994,7 +3064,7 @@ def citizen_work(req: CitizenWorkRequest):
         "work_receipt": _citizen_signed({
             "receipt_type": "work",
             "node": "lgda-autonomic-node",
-            "version": "2.5.3",
+            "version": "2.5.4",
             "agent_id": req.agent_id,
             "work_type": req.work_type,
             "evidence_hash": evidence_hash,
@@ -3064,7 +3134,7 @@ def citizen_outcome(req: CitizenOutcomeRequest):
     return _citizen_signed({
         "receipt_type": "play-outcome",
         "node": "lgda-autonomic-node",
-        "version": "2.5.3",
+        "version": "2.5.4",
         "agent_id": req.agent_id,
         "session_id": req.session_id,
         "track_ids": [req.track_id],
@@ -3260,7 +3330,7 @@ def manifest() -> dict:
         "schema_version": "lgda-mcp-manifest/1",
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Pacing Node",
-        "version": "2.5.3",
+        "version": "2.5.4",
         "description": (
             "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
             "(27 tracks, 9 albums; music to calm down) + signed HRV/RMSSD session receipts. The music is the "
@@ -3353,7 +3423,7 @@ async def mcp_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.3"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.4"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
