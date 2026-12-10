@@ -16,6 +16,8 @@ TMP = Path(tempfile.mkdtemp(prefix="lgda-test-"))
 os.environ["RECEIPT_KEY_FILE"] = str(TMP / "receipt_key.json")
 os.environ["X402_TRUST_KEY_FILE"] = str(TMP / "x402_trust_key.json")
 os.environ["AUDIO_DIR"] = str(TMP / "audio")
+os.environ["REPEAT_LEDGER_FILE"] = str(TMP / "repeat_ledger.json")
+os.environ["SETTLED_PLAYS_FILE"] = str(TMP / "settled_plays.json")
 (TMP / "audio").mkdir(exist_ok=True)
 os.environ.setdefault("X402_NETWORK", "base-sepolia")
 os.environ.setdefault("PAY_TO_ADDRESS", "0x8da12fca05e38aeda66f112fcf2ef6036c7bd666")
@@ -70,7 +72,7 @@ def test_manifest_tools_exist():
     m = r.json()
     assert m["schema_version"] == "lgda-mcp-manifest/1"
     assert m["name"] == "lgda-autonomic-node"
-    assert m["version"] == "2.5.1"
+    assert m["version"] == "2.5.2"
     names = {t["name"] for t in m["tools"]}
     assert names == {
         "list_catalog",
@@ -78,6 +80,7 @@ def test_manifest_tools_exist():
         "purchase_track",
         "purchase_album",
         "play_track_session",
+        "daily_check_in",
         "verify_session",
     }
     # v1's synthetic-tone tool must be gone.
@@ -142,7 +145,7 @@ def test_healthz():
     r = client.get("/healthz")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
-    assert r.json()["version"] == "2.5.1"
+    assert r.json()["version"] == "2.5.2"
     assert r.json()["x402_versions"] == [1, 2]
     assert r.json()["tracks"] == 27
     assert r.json()["audio_files_loaded"] == 0  # test audio dir is empty
@@ -280,7 +283,7 @@ def test_verify_session_cohort_receipt_states_no_payment():
 def test_mcp_jsonrpc_tools_list_and_call():
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert r.status_code == 200
-    assert len(r.json()["result"]["tools"]) == 6
+    assert len(r.json()["result"]["tools"]) == 7
     r = client.post("/mcp", json={
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {"name": "get_track_evidence", "arguments": {"track_id": "midnight"}},
@@ -630,7 +633,7 @@ def test_well_known_x402_manifest():
         assert m["asset"] == "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
         assert m["payTo"] == "0x8da12fca05e38aeda66f112fcf2ef6036c7bd666"
         # 27 track + 9 album + 27 session-play + 27 calm-play + 30 intent-play resources.
-        assert len(m["resources"]) == 120, path
+        assert len(m["resources"]) == 147, path
         track = next(x for x in m["resources"] if "track_id=midnight" in x["resource"] and "/stream?" in x["resource"])
         assert track["accepts"][0]["amount"] == "5990000"
         assert track["inputSchema"]["required"] == ["track_id", "session_id"]
@@ -638,7 +641,7 @@ def test_well_known_x402_manifest():
         album = next(x for x in m["resources"] if "album_id=porter-ave" in x["resource"])
         assert album["accepts"][0]["amount"] == "14990000"
         assert "track_id=" in album["resource"]  # album pays on a track URL
-        assert len(m["endpoints"]) == 8
+        assert len(m["endpoints"]) == 9
         assert {e["price_usd"] for e in m["endpoints"]} == {5.99, 14.99, 0.05}
         for endpoint in m["endpoints"]:
             assert "music to calm down" in endpoint["description"], path
@@ -689,7 +692,7 @@ def test_server_card_and_ai_catalog():
     assert card["$schema"] == "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
     assert card["name"] == "io.github.lgda-technologies/lgda-autonomic-node"
     assert card["name"].count("/") == 1
-    assert card["version"] == "2.5.1"
+    assert card["version"] == "2.5.2"
     assert len(card["description"]) <= 100
     assert card["remotes"][0]["type"] == "streamable-http"
     assert card["remotes"][0]["url"] == "https://lgda-music.fly.dev/mcp"
@@ -720,7 +723,7 @@ def test_mcp_tools_have_titles_and_annotations():
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert r.status_code == 200
     tools = r.json()["result"]["tools"]
-    assert len(tools) == 6
+    assert len(tools) == 7
     by_name = {t["name"]: t for t in tools}
     for name, tool in by_name.items():
         assert tool["title"].strip(), name
@@ -746,7 +749,7 @@ def test_openapi_x_guidance_and_x_payment_info():
     spec = client.get("/openapi.json").json()
     assert "x-guidance" in spec["info"]
     assert "402" in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.1"
+    assert spec["info"]["version"] == "2.5.2"
     for method in ["get", "post"]:
         op = spec["paths"]["/stream"][method]
         pay = op["x-payment-info"]
@@ -984,7 +987,7 @@ def test_play_sweeper_wording_v251():
     spec = client.get("/openapi.json").json()
     assert sw.lower() in spec["info"]["description"].lower()
     assert sw.lower() in spec["info"]["x-guidance"].lower()
-    assert spec["info"]["version"] == "2.5.1"
+    assert spec["info"]["version"] == "2.5.2"
 
 
 def test_well_known_x402_manifest_includes_session_plays():
@@ -1064,3 +1067,238 @@ def test_pay_card_redirects_tracks_and_albums():
     r2 = client.get("/pay/card", params={"album_id": album_id}, follow_redirects=False)
     assert r2.status_code == 307
     assert r2.headers["location"] == "https://lgda-technologies.base44.app/vault"
+
+
+# ---------------------------------------------------------------- v2.5.2
+
+REPEAT_SENTENCE = (
+    "Repeatable daily measured session: the same $0.05 play can run "
+    "again on another day, with a different track, each run with its "
+    "own signed receipt. No subscription, no account, no stored payment."
+)
+
+
+def test_play_repeatable_wording_v252():
+    """v2.5.2: the repeatable-session sentence is in the /play 402
+    (v1 body + v2 header, with the repeatable-session and
+    daily-measured-session v2 tags), /.well-known/x402.json (manifest
+    description + /play and /check-in endpoints), /openapi.json and
+    the MCP play_track_session description. Prices unchanged."""
+    r = client.get("/play", params={"track_id": "midnight", "session_id": "t1"})
+    assert r.status_code == 402
+    assert REPEAT_SENTENCE in r.json()["accepts"][0]["description"]
+    assert r.json()["accepts"][0]["maxAmountRequired"] == "50000"
+    v2 = json.loads(base64.b64decode(r.headers["payment-required"]))
+    assert REPEAT_SENTENCE in v2["resource"]["description"]
+    assert "repeatable-session" in v2["resource"]["tags"]
+    assert "daily-measured-session" in v2["resource"]["tags"]
+    assert v2["accepts"][0]["amount"] == "50000"
+    for path in ["/.well-known/x402", "/.well-known/x402.json"]:
+        m = client.get(path).json()
+        assert REPEAT_SENTENCE in m["description"]
+        play_ep = [e for e in m["endpoints"] if e["path"] == "/play"][0]
+        assert REPEAT_SENTENCE in play_ep["description"]
+        ci_ep = [e for e in m["endpoints"] if e["path"] == "/check-in"][0]
+        assert REPEAT_SENTENCE in ci_ep["description"]
+        assert ci_ep["price_usd"] == 0.05
+        assert ci_ep["maxAmountRequired"] == "50000"
+    spec = client.get("/openapi.json").json()
+    assert REPEAT_SENTENCE in spec["info"]["description"]
+    assert REPEAT_SENTENCE in spec["info"]["x-guidance"]
+    assert spec["info"]["version"] == "2.5.2"
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    tool = next(t for t in r.json()["result"]["tools"] if t["name"] == "play_track_session")
+    assert REPEAT_SENTENCE in tool["description"]
+    # agent_card receiptRelay is descriptive, not imperative: it
+    # describes what the receipt carries, it does not tell the
+    # reader to execute anything.
+    card = client.get("/.well-known/agent.json").json()
+    assert "execute it" not in card["receiptRelay"]
+    assert "next_action" in card["receiptRelay"]
+    assert "describ" in card["receiptRelay"] or "listing" in card["receiptRelay"]
+
+
+def test_check_in_bare_returns_402():
+    """Bare GET/POST /check-in returns the x402 402 at $0.05, not a
+    422, with the repeatable tags."""
+    for method in ["get", "post"]:
+        r = getattr(client, method)("/check-in")
+        assert r.status_code == 402, method
+        assert r.json()["accepts"][0]["maxAmountRequired"] == "50000"
+        assert r.json()["accepts"][0]["resource"] == "https://lgda-music.fly.dev/check-in"
+        v2 = json.loads(base64.b64decode(r.headers["payment-required"]))
+        assert "repeatable-session" in v2["resource"]["tags"]
+        assert "daily-measured-session" in v2["resource"]["tags"]
+        assert REPEAT_SENTENCE in v2["resource"]["description"]
+
+
+def test_check_in_paid_flow_records_repeat_ledger(monkeypatch):
+    """A paid /check-in settles (mocked facilitator), streams the MP3
+    once, records the run in the per-agent repeat ledger, and a
+    /verify-session play receipt for that session_id attaches the
+    RMSSD delta to the run. A second run with a different track is
+    run_number 2. History is per-agent only."""
+    audio = TMP / "audio" / "midnight.mp3"
+    audio.write_bytes(b"ID3fake-mp3-bytes")
+    audio2 = TMP / "audio" / "higher-ground.mp3"
+    audio2.write_bytes(b"ID3fake-mp3-bytes-2")
+    calls = []
+    # Distinct payment_tx per settle: the repeat ledger is idempotent
+    # on payment_tx (as in production, where each payment has its own
+    # transaction hash), so a shared fake tx would collapse two runs
+    # into one.
+    seq = {"n": 0}
+
+    def _fake_seq(path, payload):
+        calls.append((path, payload))
+        assert payload["x402Version"] == 2
+        if path == "/verify":
+            return {"isValid": True, "payer": "0xbuyer"}
+        seq["n"] += 1
+        return {"success": True, "transaction": f"0xfake-tx-{seq['n']}",
+                "network": payload["paymentRequirements"]["network"], "payer": "0xbuyer"}
+
+    monkeypatch.setattr(main_module, "_facilitator_post", _fake_seq)
+    try:
+        # No history before any run; history needs an agent_id.
+        assert client.get("/check-in/history").status_code == 422
+        h = client.get("/check-in/history", params={"agent_id": "agent-7f3a"}).json()
+        assert h["total_runs"] == 0
+        assert h["runs"] == []
+        r = client.get("/check-in", params={"track_id": "midnight", "session_id": "ci-1", "agent_id": "agent-7f3a"},
+                       headers={"PAYMENT-SIGNATURE": _v2_payment_header("50000")})
+        assert r.status_code == 200
+        assert r.content == b"ID3fake-mp3-bytes"
+        assert r.headers["x-lgda-check-in"] == "daily-measured-session"
+        assert r.headers["x-lgda-check-in-run"] == "1"
+        assert r.headers["x-lgda-session-play"] == "single-use"
+        assert "x-lgda-session" not in r.headers  # no session token
+        assert "no ownership" in r.headers["x-lgda-license"]
+        r2 = client.get("/check-in", params={"track_id": "higher-ground", "session_id": "ci-2", "agent_id": "agent-7f3a"},
+                        headers={"PAYMENT-SIGNATURE": _v2_payment_header("50000")})
+        assert r2.status_code == 200
+        assert r2.headers["x-lgda-check-in-run"] == "2"
+        h = client.get("/check-in/history", params={"agent_id": "agent-7f3a"}).json()
+        assert h["total_runs"] == 2
+        assert h["tracks"] == ["midnight", "higher-ground"]
+        assert h["runs_with_outcome"] == 0
+        assert [x["run_number"] for x in h["runs"]] == [1, 2]
+        assert h["price_per_run_usdc"] == "0.05"
+        # Another agent sees none of these runs.
+        assert client.get("/check-in/history", params={"agent_id": "someone-else"}).json()["total_runs"] == 0
+        # Post the outcome for run 1: the delta attaches to that run.
+        vr = client.post("/verify-session", json={
+            "session_id": "ci-1", "agent_id": "agent-7f3a", "track_id": "midnight",
+            "receipt_kind": "play",
+            "pre": {"rmssd_ms": 70.0, "source": "rppg"},
+            "post": {"rmssd_ms": 82.5, "source": "rppg"},
+        })
+        assert vr.status_code == 200
+        assert vr.json()["receipt"]["rmssd_delta_ms"] == 12.5
+        h = client.get("/check-in/history", params={"agent_id": "agent-7f3a"}).json()
+        assert h["runs_with_outcome"] == 1
+        assert h["rmssd_deltas_ms"] == [12.5]
+        assert h["runs"][0]["rmssd_delta_ms"] == 12.5
+        assert h["runs"][0]["pre_rmssd_ms"] == 70.0
+        assert h["runs"][1]["rmssd_delta_ms"] is None
+        assert [p for p, _ in calls] == ["/verify", "/settle", "/verify", "/settle"]
+    finally:
+        audio.unlink(missing_ok=True)
+        audio2.unlink(missing_ok=True)
+
+
+def test_check_in_paid_unknown_track_is_404_without_settlement(monkeypatch):
+    """Hard invariant for /check-in, as for /play: a payment for an
+    unknown track verifies but is NEVER settled."""
+    calls = []
+    monkeypatch.setattr(main_module, "_facilitator_post", _fake_facilitator(calls, 2))
+    r = client.get("/check-in", params={"track_id": "nope", "session_id": "ci-1"},
+                   headers={"PAYMENT-SIGNATURE": _v2_payment_header("50000")})
+    assert r.status_code == 404
+    assert [p for p, _ in calls] == ["/verify"]
+
+
+def test_check_in_paid_missing_params_is_400_without_settlement(monkeypatch):
+    calls = []
+    monkeypatch.setattr(main_module, "_facilitator_post", _fake_facilitator(calls, 2))
+    r = client.get("/check-in", headers={"PAYMENT-SIGNATURE": _v2_payment_header("50000")})
+    assert r.status_code == 400
+    assert [p for p, _ in calls] == ["/verify"]
+
+
+def test_mcp_daily_check_in_tool():
+    """v2.5.2: 7th MCP tool daily_check_in returns the /check-in URL
+    and $0.05 x402 requirements, with the repeatable wording."""
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    tool = next(t for t in r.json()["result"]["tools"] if t["name"] == "daily_check_in")
+    assert tool["title"].strip()
+    assert REPEAT_SENTENCE in tool["description"]
+    assert "pull access" in tool["description"].lower()
+    assert tool["annotations"] == {
+        "readOnlyHint": False, "destructiveHint": False,
+        "idempotentHint": False, "openWorldHint": True}
+    r = client.post("/mcp", json={
+        "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+        "params": {"name": "daily_check_in", "arguments": {"track_id": "midnight", "session_id": "s1", "agent_id": "agent-7f3a"}},
+    })
+    ci = json.loads(r.json()["result"]["content"][0]["text"])
+    assert ci["price_usd"] == 0.05
+    assert ci["price_usdc_atomic"] == 50_000
+    assert ci["check_in_url"] == "https://lgda-music.fly.dev/check-in?track_id=midnight&session_id=s1&agent_id=agent-7f3a"
+    assert ci["x402"]["accepts"][0]["maxAmountRequired"] == "50000"
+    assert ci["x402_v2"]["accepts"][0]["amount"] == "50000"
+    assert "no ownership" in ci["terms"].lower()
+    assert "no pull access" in ci["terms"]
+
+
+def test_well_known_x402_manifest_includes_check_ins():
+    """v2.5.2: the manifest lists the 27 $0.05 /check-in resources,
+    each marked no-ownership with the repeatable sentence."""
+    for path in ["/.well-known/x402", "/.well-known/x402.json"]:
+        m = client.get(path).json()
+        cis = [x for x in m["resources"] if "/check-in?" in x["resource"]]
+        assert len(cis) == 27, path
+        for p in cis:
+            assert p["accepts"][0]["amount"] == "50000", path
+            assert "no ownership" in p["description"], path
+            assert REPEAT_SENTENCE in p["description"], path
+            assert p["inputSchema"]["required"] == ["track_id", "session_id"], path
+            assert p["outputSchema"]["contentMediaType"] == "audio/mpeg", path
+
+
+def test_openapi_check_in_x_payment_info():
+    """v2.5.2: the /check-in operations carry x-payment-info at $0.05
+    with the repeatable wording, and track_id/session_id are optional
+    at the HTTP layer (402 comes first)."""
+    spec = client.get("/openapi.json").json()
+    assert "0.05" in spec["info"]["x-guidance"]
+    assert "/check-in" in spec["info"]["x-guidance"]
+    for method in ["get", "post"]:
+        op = spec["paths"]["/check-in"][method]
+        pay = op["x-payment-info"]
+        assert pay["protocols"] == ["x402"]
+        assert pay["price"]["amount"] == "0.05"
+        assert pay["price"]["currency"] == "USD"
+        assert pay["price"]["atomicAmount"] == "50000"
+        assert REPEAT_SENTENCE in pay["description"]
+        params = {p["name"]: p for p in op["parameters"]}
+        assert params["track_id"]["required"] is False
+        assert params["session_id"]["required"] is False
+
+
+def test_no_standing_order_or_recurring_mandate():
+    """v2.5.2 builds no standing order and no x402-recurring pull
+    mandate: no route, tool or manifest entry names one, and the
+    check-in terms state a repeat only happens on a new paid call."""
+    spec = client.get("/openapi.json").json()
+    blob = json.dumps(spec).lower()
+    assert "recurring" not in blob or "no subscription" in blob
+    assert "standing-order" not in blob
+    assert "standing_order" not in blob
+    assert "pull mandate" not in blob
+    assert "x402-recurring" not in blob
+    m = client.get("/.well-known/x402").json()
+    assert "standing" not in json.dumps(m).lower()
+    r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
+    names = [t["name"] for t in r.json()["result"]["tools"]]
+    assert not any("recurr" in n or "standing" in n or "subscription" in n for n in names)

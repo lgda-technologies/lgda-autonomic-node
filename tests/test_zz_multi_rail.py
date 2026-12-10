@@ -84,13 +84,38 @@ def test_bazaar_output_example_present():
     assert ext["info"]["output"]["example"]["contentType"] == "audio/mpeg"
 
 
+def test_bazaar_bare_play_example_includes_track_id():
+    """A bare /play probe's advertised example must be callable first
+    time: /play requires track_id, so the example carries a real one
+    (PayAPI listing check, 2026-12-03). Album examples stay album-only."""
+    ext = m.bazaar_extension("https://lgda-music.fly.dev/play")
+    assert ext["info"]["input"]["queryParams"] == {
+        "track_id": "midnight", "session_id": "your-session-id"}
+    album_ext = m.bazaar_extension(
+        "https://lgda-music.fly.dev/stream?album_id=black-foot-ronin-vol-two")
+    assert "track_id" not in album_ext["info"]["input"]["queryParams"]
+
+
+def test_catalog_audio_files_are_real_mp3s():
+    """Every catalog track's shipped audio file is a real MP3, not a
+    test stub: PayAPI's paid retest on 2026-12-03 settled, then got
+    the 8-byte 'ID3-test' placeholder for midnight."""
+    from pathlib import Path
+
+    audio_dir = Path(__file__).resolve().parent.parent / "audio"
+    for track_id in m.TRACKS:
+        path = audio_dir / f"{track_id}.mp3"
+        assert path.exists(), track_id
+        assert path.stat().st_size > 100_000, (track_id, path.stat().st_size)
+
+
 def test_agent_card():
     from app.main import agent_card
     card = agent_card()
     assert card["name"] == "LGDA Agent"
     assert card["provider"]["organization"] == "LGDA Technologies"
     ids = {s["id"] for s in card["skills"]}
-    assert ids == {"state-session", "ownership-purchase", "cohort-proof", "pilot-scope", "receipt-verification"}
+    assert ids == {"state-session", "daily-check-in", "ownership-purchase", "cohort-proof", "pilot-scope", "receipt-verification"}
     prices = {s["id"]: s.get("pricing", {}) for s in card["skills"]}
     assert prices["state-session"]["amount"] == "0.05"
     assert prices["ownership-purchase"]["track"] == "5.99"
