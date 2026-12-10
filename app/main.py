@@ -1079,6 +1079,19 @@ def well_known_x402_trust():
     return PlainTextResponse(TRUST_KEY.trust_txt())
 
 
+# 402 Index domain verification claim token (2026-12-10).
+# Served verbatim at /.well-known/402index-verify.txt; to rotate, re-issue
+# POST https://402index.io/api/v1/claim {"domain": "lgda-music.fly.dev"}
+# and replace this value, then POST /api/v1/claim/verify.
+FOUR02_INDEX_VERIFY_HASH = "6237f309fffc47968498c4126500b1e55d0b0c4b025324099534db8637db66b0"
+
+
+@app.get("/.well-known/402index-verify.txt", tags=["discovery"])
+def well_known_402index_verify():
+    """402 Index domain-verification token. Plain text, hash only."""
+    return PlainTextResponse(FOUR02_INDEX_VERIFY_HASH)
+
+
 SERVER_CARD_SCHEMA = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
 
 
