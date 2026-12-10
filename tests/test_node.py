@@ -72,7 +72,7 @@ def test_manifest_tools_exist():
     m = r.json()
     assert m["schema_version"] == "lgda-mcp-manifest/1"
     assert m["name"] == "lgda-autonomic-node"
-    assert m["version"] == "2.5.2"
+    assert m["version"] == "2.5.3"
     names = {t["name"] for t in m["tools"]}
     assert names == {
         "list_catalog",
@@ -145,7 +145,7 @@ def test_healthz():
     r = client.get("/healthz")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
-    assert r.json()["version"] == "2.5.2"
+    assert r.json()["version"] == "2.5.3"
     assert r.json()["x402_versions"] == [1, 2]
     assert r.json()["tracks"] == 27
     assert r.json()["audio_files_loaded"] == 0  # test audio dir is empty
@@ -692,7 +692,7 @@ def test_server_card_and_ai_catalog():
     assert card["$schema"] == "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
     assert card["name"] == "io.github.lgda-technologies/lgda-autonomic-node"
     assert card["name"].count("/") == 1
-    assert card["version"] == "2.5.2"
+    assert card["version"] == "2.5.3"
     assert len(card["description"]) <= 100
     assert card["remotes"][0]["type"] == "streamable-http"
     assert card["remotes"][0]["url"] == "https://lgda-music.fly.dev/mcp"
@@ -749,7 +749,7 @@ def test_openapi_x_guidance_and_x_payment_info():
     spec = client.get("/openapi.json").json()
     assert "x-guidance" in spec["info"]
     assert "402" in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.2"
+    assert spec["info"]["version"] == "2.5.3"
     for method in ["get", "post"]:
         op = spec["paths"]["/stream"][method]
         pay = op["x-payment-info"]
@@ -987,7 +987,7 @@ def test_play_sweeper_wording_v251():
     spec = client.get("/openapi.json").json()
     assert sw.lower() in spec["info"]["description"].lower()
     assert sw.lower() in spec["info"]["x-guidance"].lower()
-    assert spec["info"]["version"] == "2.5.2"
+    assert spec["info"]["version"] == "2.5.3"
 
 
 def test_well_known_x402_manifest_includes_session_plays():
@@ -1105,7 +1105,7 @@ def test_play_repeatable_wording_v252():
     spec = client.get("/openapi.json").json()
     assert REPEAT_SENTENCE in spec["info"]["description"]
     assert REPEAT_SENTENCE in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.2"
+    assert spec["info"]["version"] == "2.5.3"
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tool = next(t for t in r.json()["result"]["tools"] if t["name"] == "play_track_session")
     assert REPEAT_SENTENCE in tool["description"]
@@ -1205,6 +1205,129 @@ def test_check_in_paid_flow_records_repeat_ledger(monkeypatch):
     finally:
         audio.unlink(missing_ok=True)
         audio2.unlink(missing_ok=True)
+
+
+def test_check_in_history_v253_hints_empty_ledger():
+    """v2.5.3: a fresh agent's history carries the read-only hints
+    in their empty shape, and the existing fields are unchanged."""
+    h = client.get("/check-in/history", params={"agent_id": "agent-hints-fresh"}).json()
+    assert h["total_runs"] == 0
+    assert h["runs"] == []
+    assert h["tracks"] == []
+    assert h["rmssd_deltas_ms"] == []
+    assert h["runs_with_outcome"] == 0
+    assert h["first_run_at"] is None
+    assert h["last_run_at"] is None
+    assert h["price_per_run_usdc"] == "0.05"
+    assert h["suggested_next_track"] == CATALOG["tracks"][0]["track_id"]
+    assert h["runs_last_7d"] == 0
+    assert h["rmssd_trend_ms"] is None
+    assert h["streak_days"] == 0
+
+
+def test_check_in_history_v253_hints_with_runs(monkeypatch):
+    """v2.5.3: after two paid runs with posted outcomes, the hints
+    are computed from the ledger only — next track rotates to the
+    first unplayed catalog track, runs_last_7d counts the rolling
+    7-day window, rmssd_trend_ms is latest minus earliest delta,
+    and streak_days counts consecutive run days."""
+    import time
+    audio = TMP / "audio" / "midnight.mp3"
+    audio.write_bytes(b"ID3fake-mp3-bytes")
+    audio2 = TMP / "audio" / "higher-ground.mp3"
+    audio2.write_bytes(b"ID3fake-mp3-bytes-2")
+    seq = {"n": 0}
+
+    def _fake_seq(path, payload):
+        assert payload["x402Version"] == 2
+        if path == "/verify":
+            return {"isValid": True, "payer": "0xbuyer"}
+        seq["n"] += 1
+        return {"success": True, "transaction": f"0xfake-tx-hints-{seq['n']}",
+                "network": payload["paymentRequirements"]["network"], "payer": "0xbuyer"}
+
+    monkeypatch.setattr(main_module, "_facilitator_post", _fake_seq)
+    try:
+        agent = "agent-hints-2"
+        r = client.get("/check-in", params={"track_id": "midnight", "session_id": "ci-h1", "agent_id": agent},
+                       headers={"PAYMENT-SIGNATURE": _v2_payment_header("50000")})
+        assert r.status_code == 200
+        r2 = client.get("/check-in", params={"track_id": "higher-ground", "session_id": "ci-h2", "agent_id": agent},
+                        headers={"PAYMENT-SIGNATURE": _v2_payment_header("50000")})
+        assert r2.status_code == 200
+        for sid, tid, pre, post in [
+                ("ci-h1", "midnight", 70.0, 82.5),
+                ("ci-h2", "higher-ground", 60.0, 80.0)]:
+            vr = client.post("/verify-session", json={
+                "session_id": sid, "agent_id": agent, "track_id": tid,
+                "receipt_kind": "play",
+                "pre": {"rmssd_ms": pre, "source": "rppg"},
+                "post": {"rmssd_ms": post, "source": "rppg"},
+            })
+            assert vr.status_code == 200
+        h = client.get("/check-in/history", params={"agent_id": agent}).json()
+        assert h["total_runs"] == 2
+        assert h["tracks"] == ["midnight", "higher-ground"]
+        assert h["rmssd_deltas_ms"] == [12.5, 20.0]
+        # First catalog track not yet played (catalog order starts
+        # midnight, the-southside, ...).
+        assert h["suggested_next_track"] == "the-southside"
+        assert h["runs_last_7d"] == 2
+        assert h["rmssd_trend_ms"] == 20.0 - 12.5
+        assert h["streak_days"] == 1  # both runs today
+
+        def _backdate(offsets):
+            data = main_module._repeat_ledger_load()
+            mine = [r for r in data["runs"] if r.get("agent_id") == agent]
+            assert len(mine) == 2
+            now = int(time.time())
+            for run, off in zip(mine, offsets):
+                run["settled_at"] = now + off
+            main_module._repeat_ledger_save(data)
+
+        # Runs on the last two days: streak 2, both still in window.
+        _backdate([-2 * 86400, -1 * 86400])
+        h = client.get("/check-in/history", params={"agent_id": agent}).json()
+        assert h["runs_last_7d"] == 2
+        assert h["streak_days"] == 2
+        # A gap day breaks the streak (runs 4 days and 1 day ago).
+        _backdate([-4 * 86400, -1 * 86400])
+        h = client.get("/check-in/history", params={"agent_id": agent}).json()
+        assert h["runs_last_7d"] == 2
+        assert h["streak_days"] == 1
+        # A run older than 7 days leaves the window.
+        _backdate([-8 * 86400, -1 * 86400])
+        h = client.get("/check-in/history", params={"agent_id": agent}).json()
+        assert h["runs_last_7d"] == 1
+        assert h["streak_days"] == 1
+    finally:
+        audio.unlink(missing_ok=True)
+        audio2.unlink(missing_ok=True)
+
+
+def test_check_in_history_v253_suggested_track_after_all_played():
+    """v2.5.3: once every catalog track has been played, the hint
+    repeats the least recently played track (the oldest run)."""
+    import time
+    agent = "agent-hints-all"
+    data = main_module._repeat_ledger_load()
+    now = int(time.time())
+    for i, track in enumerate(CATALOG["tracks"]):
+        data["runs"].append({
+            "agent_id": agent, "payer": "0xbuyer",
+            "track_id": track["track_id"], "session_id": f"ci-all-{i}",
+            "payment_tx": f"0xfake-tx-all-{i}", "run_number": i + 1,
+            "price_usdc": "0.05", "settled_at": now,
+            "pre_rmssd_ms": None, "post_rmssd_ms": None,
+            "rmssd_delta_ms": None,
+        })
+    main_module._repeat_ledger_save(data)
+    h = client.get("/check-in/history", params={"agent_id": agent}).json()
+    assert h["total_runs"] == 27
+    assert h["suggested_next_track"] == CATALOG["tracks"][0]["track_id"]
+    assert h["runs_last_7d"] == 27
+    assert h["rmssd_trend_ms"] is None
+    assert h["streak_days"] == 1
 
 
 def test_check_in_paid_unknown_track_is_404_without_settlement(monkeypatch):

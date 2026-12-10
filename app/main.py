@@ -63,6 +63,14 @@ What changed from v1 (see README.md for the full list):
   human-recorded song, $0.05, no account, no prompt, no wait,
   signed receipt, HRV/RMSSD" — stays in the /play 402,
   /.well-known/x402.json, /openapi.json and MCP descriptions.
+- v2.5.3 adds read-only hints to GET /check-in/history, computed
+  from the existing repeat ledger only: suggested_next_track (first
+  unplayed catalog track, else the least recently played one),
+  runs_last_7d, rmssd_trend_ms (latest minus earliest measured
+  delta, None with fewer than two outcomes) and streak_days
+  (consecutive UTC days with a run, ending at the most recent run
+  day). No new endpoint, no scheduler, no pull, no new data
+  collection, no new storage, no price/payment change.
 
 Wording: "wellness music". Not a medical device; rPPG-derived HRV
 values are estimates; for research and educational use only.
@@ -206,7 +214,7 @@ SESSION_PLAY_PRICE_USD = 0.05
 SESSION_PLAY_PRICE_ATOMIC = 50_000  # $0.05, 6-decimal USDC
 SESSION_TOKEN_TTL_S = 24 * 3600
 
-# Repeatable daily measured session (v2.5.2): the same $0.05 play can
+# Repeatable daily measured session (v2.5.3): the same $0.05 play can
 # run again on another day, with a different track, each run with its
 # own signed receipt. No subscription, no account, no stored payment.
 REPEATABLE_SESSION_SENTENCE = (
@@ -389,7 +397,7 @@ app = FastAPI(
         "music evidence and signed HRV session receipts. "
         + DISCLAIMER
     ),
-    version="2.5.2",
+    version="2.5.3",
     contact={"name": "LGDA Technologies", "email": "solheefinery@gmail.com"},
 )
 
@@ -636,7 +644,7 @@ def _facilitator_post(path: str, payload: dict) -> dict:
     # which 403s urllib's default "Python-urllib/3.12" User-Agent.
     # Verified 2026-11-17: this UA passes, urllib's does not.
     rail = _FACILITATOR_OVERRIDE.get() or FACILITATORS[0]
-    headers = {"User-Agent": "lgda-music-node/2.5.2"}
+    headers = {"User-Agent": "lgda-music-node/2.5.3"}
     if rail.get("auth") == "cdp-jwt":
         headers["Authorization"] = "Bearer " + _cdp_jwt(
             "POST", "/platform/v2/x402" + path)
@@ -796,7 +804,7 @@ def album_or_404(album_id: str) -> dict:
 
 HOMEPAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>LGDA Autonomic Pacing Node</title></head><body>
-<h1>LGDA Autonomic Pacing Node (v2.5.2)</h1>
+<h1>LGDA Autonomic Pacing Node (v2.5.3)</h1>
 <p>Machine-readable front door for the LGDA Technologies wellness music
 catalog — 27 tracks across 9 albums. AI agents discover this node via
 the <a href="/mcp">MCP manifest</a>, pay per track ($5.99) or album
@@ -833,7 +841,7 @@ def healthz():
     loaded = sum(1 for t in TRACKS if audio_path(t).exists())
     return {
         "status": "ok",
-        "version": "2.5.2",
+        "version": "2.5.3",
         "tracks": len(TRACKS),
         "albums": len(ALBUMS),
         "audio_files_loaded": loaded,
@@ -1025,7 +1033,7 @@ def x402_manifest() -> dict:
                     "description": "MP3 audio file (single play; no file is kept)",
                 },
             })
-    # Daily measured check-in resources (v2.5.2): one per track at
+    # Daily measured check-in resources (v2.5.3): one per track at
     # $0.05 on /check-in — the named scheduler pattern. Same price
     # and no-ownership terms as /play; each settled run is recorded
     # in the per-agent repeat ledger (GET /check-in/history).
@@ -1178,7 +1186,7 @@ def server_card() -> dict:
     return {
         "$schema": SERVER_CARD_SCHEMA,
         "name": "io.github.lgda-technologies/lgda-autonomic-node",
-        "version": "2.5.2",
+        "version": "2.5.3",
         "title": "LGDA Autonomic Pacing Node",
         "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
         "websiteUrl": BASE_URL,
@@ -1291,7 +1299,7 @@ def agent_card() -> dict:
             "founder": "Tahmire Robinson",
             "url": "https://lgda-technologies.github.io/lgda-room/",
         },
-        "version": "2.5.2",
+        "version": "2.5.3",
         "capabilities": {
             "streaming": False,
             "pushNotifications": False,
@@ -1942,6 +1950,39 @@ def _repeat_history(agent_id: str) -> dict:
     for r in runs:
         if r["track_id"] not in tracks:
             tracks.append(r["track_id"])
+    # v2.5.3 read-only hints, computed from the ledger only — no new
+    # data collection, no new storage, no scheduler, no pull.
+    now = int(time.time())
+    # Runs settled in the last 7 days (rolling window).
+    runs_last_7d = sum(1 for r in runs
+                       if r.get("settled_at", 0) >= now - 7 * 86400)
+    # Trend: latest measured RMSSD delta minus earliest measured
+    # delta (positive = outcomes improving over runs). Needs at
+    # least two runs with a posted outcome; otherwise None.
+    rmssd_trend_ms = None
+    if len(deltas) >= 2:
+        rmssd_trend_ms = deltas[-1] - deltas[0]
+    # Streak: consecutive UTC days with at least one run, ending at
+    # the most recent run day (a gap breaks the streak; 0 with no runs).
+    run_days = {r["settled_at"] // 86400 for r in runs
+                if r.get("settled_at")}
+    streak_days = 0
+    if run_days:
+        day = max(run_days)
+        while day in run_days:
+            streak_days += 1
+            day -= 1
+    # Next-track hint: rotate to the first catalog track the agent
+    # has not played yet; once every track has been played, repeat
+    # the least recently played one. A hint only — the agent still
+    # picks its own track and pays $0.05 per run.
+    played = set(tracks)
+    suggested_next_track = next(
+        (t["track_id"] for t in CATALOG["tracks"]
+         if t["track_id"] not in played), None)
+    if suggested_next_track is None:
+        suggested_next_track = (runs[0]["track_id"] if runs
+                                else CATALOG["tracks"][0]["track_id"])
     return {
         "agent_id": agent_id,
         "total_runs": len(runs),
@@ -1951,6 +1992,10 @@ def _repeat_history(agent_id: str) -> dict:
         "first_run_at": runs[0]["settled_at"] if runs else None,
         "last_run_at": runs[-1]["settled_at"] if runs else None,
         "runs": runs,
+        "suggested_next_track": suggested_next_track,
+        "runs_last_7d": runs_last_7d,
+        "rmssd_trend_ms": rmssd_trend_ms,
+        "streak_days": streak_days,
         "price_per_run_usdc": "0.05",
         "terms": (
             "Each run is a separate $0.05 paid play with its own "
@@ -2179,7 +2224,7 @@ def _stripe_api(method: str, path: str, data: dict | None = None) -> dict:
     Raises HTTPException(502) on transport or Stripe API errors. Never
     logs or returns the secret key.
     """
-    headers = {"User-Agent": "lgda-music-node/2.5.2"}
+    headers = {"User-Agent": "lgda-music-node/2.5.3"}
     try:
         with httpx.Client(timeout=30, headers=headers,
                           auth=(STRIPE_SECRET_KEY, "")) as client:
@@ -2249,7 +2294,7 @@ def _stripe_checkout_create(track_id: Optional[str] = None,
 
 def _stripe_api_with_headers(method: str, path: str, data: dict,
                              extra_headers: dict) -> dict:
-    headers = {"User-Agent": "lgda-music-node/2.5.2", **extra_headers}
+    headers = {"User-Agent": "lgda-music-node/2.5.3", **extra_headers}
     try:
         with httpx.Client(timeout=30, headers=headers,
                           auth=(STRIPE_SECRET_KEY, "")) as client:
@@ -2535,7 +2580,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         track_ids = list(ALBUMS[req.album_id]["track_ids"])
     receipt = {
         "node": "lgda-autonomic-node",
-        "version": "2.5.2",
+        "version": "2.5.3",
         "session_id": req.session_id,
         "agent_id": req.agent_id,
         "track_ids": track_ids,
@@ -2572,7 +2617,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         "disclaimer": DISCLAIMER,
         "next_action": receipt_next_action(req.receipt_kind, track_ids),
     }
-    # v2.5.2: a play outcome for a check-in session_id attaches its
+    # v2.5.3: a play outcome for a check-in session_id attaches its
     # RMSSD pre/post + delta to the matching repeat-ledger run.
     # No matching run -> no-op; /play and purchase receipts never
     # create ledger entries.
@@ -2763,7 +2808,7 @@ def prefer_track(req: PreferenceRequest):
         preference = {
             "receipt_type": "preference",
             "node": "lgda-autonomic-node",
-            "version": "2.5.2",
+            "version": "2.5.3",
             "agent_id": req.agent_id,
             "payer": payer,
             "track_id": req.track_id,
@@ -2904,7 +2949,7 @@ def citizen_register(req: CitizenRegisterRequest):
         "registration": _citizen_signed({
             "receipt_type": "citizen-registration",
             "node": "lgda-autonomic-node",
-            "version": "2.5.2",
+            "version": "2.5.3",
             "agent_id": req.agent_id,
             "role": citizen["role"],
             "issued_at": int(time.time()),
@@ -2949,7 +2994,7 @@ def citizen_work(req: CitizenWorkRequest):
         "work_receipt": _citizen_signed({
             "receipt_type": "work",
             "node": "lgda-autonomic-node",
-            "version": "2.5.2",
+            "version": "2.5.3",
             "agent_id": req.agent_id,
             "work_type": req.work_type,
             "evidence_hash": evidence_hash,
@@ -3019,7 +3064,7 @@ def citizen_outcome(req: CitizenOutcomeRequest):
     return _citizen_signed({
         "receipt_type": "play-outcome",
         "node": "lgda-autonomic-node",
-        "version": "2.5.2",
+        "version": "2.5.3",
         "agent_id": req.agent_id,
         "session_id": req.session_id,
         "track_ids": [req.track_id],
@@ -3215,7 +3260,7 @@ def manifest() -> dict:
         "schema_version": "lgda-mcp-manifest/1",
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Pacing Node",
-        "version": "2.5.2",
+        "version": "2.5.3",
         "description": (
             "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
             "(27 tracks, 9 albums; music to calm down) + signed HRV/RMSSD session receipts. The music is the "
@@ -3308,7 +3353,7 @@ async def mcp_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.2"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.3"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
