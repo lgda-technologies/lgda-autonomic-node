@@ -666,6 +666,17 @@ def test_well_known_x402_trust_txt():
     assert key.curve.name == "secp256r1"
 
 
+def test_well_known_402index_verify_txt():
+    """402 Index domain verification (2026-12-10): the claim hash is
+    served verbatim, plain text, hash only, at
+    /.well-known/402index-verify.txt."""
+    r = client.get("/.well-known/402index-verify.txt")
+    assert r.status_code == 200
+    assert r.headers["content-type"].startswith("text/plain")
+    assert r.text.strip() == "6237f309fffc47968498c4126500b1e55d0b0c4b025324099534db8637db66b0"
+    assert len(r.text.strip()) == 64
+
+
 def test_server_card_and_ai_catalog():
     """R4: SEP-2127 server card + AI Catalog / ARD manifest."""
     r = client.get("/mcp/server-card")
