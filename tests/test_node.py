@@ -72,7 +72,7 @@ def test_manifest_tools_exist():
     m = r.json()
     assert m["schema_version"] == "lgda-mcp-manifest/1"
     assert m["name"] == "lgda-autonomic-node"
-    assert m["version"] == "2.5.4"
+    assert m["version"] == "2.5.5"
     names = {t["name"] for t in m["tools"]}
     assert names == {
         "list_catalog",
@@ -145,7 +145,7 @@ def test_healthz():
     r = client.get("/healthz")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
-    assert r.json()["version"] == "2.5.4"
+    assert r.json()["version"] == "2.5.5"
     assert r.json()["x402_versions"] == [1, 2]
     assert r.json()["tracks"] == 27
     assert r.json()["audio_files_loaded"] == 0  # test audio dir is empty
@@ -746,7 +746,7 @@ def test_server_card_and_ai_catalog():
     assert card["$schema"] == "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
     assert card["name"] == "io.github.lgda-technologies/lgda-autonomic-node"
     assert card["name"].count("/") == 1
-    assert card["version"] == "2.5.4"
+    assert card["version"] == "2.5.5"
     assert len(card["description"]) <= 100
     assert card["remotes"][0]["type"] == "streamable-http"
     assert card["remotes"][0]["url"] == "https://lgda-music.fly.dev/mcp"
@@ -803,7 +803,7 @@ def test_openapi_x_guidance_and_x_payment_info():
     spec = client.get("/openapi.json").json()
     assert "x-guidance" in spec["info"]
     assert "402" in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.4"
+    assert spec["info"]["version"] == "2.5.5"
     for method in ["get", "post"]:
         op = spec["paths"]["/stream"][method]
         pay = op["x-payment-info"]
@@ -1041,7 +1041,43 @@ def test_play_sweeper_wording_v251():
     spec = client.get("/openapi.json").json()
     assert sw.lower() in spec["info"]["description"].lower()
     assert sw.lower() in spec["info"]["x-guidance"].lower()
-    assert spec["info"]["version"] == "2.5.4"
+    assert spec["info"]["version"] == "2.5.5"
+
+
+def test_natural_phrases_in_play_and_checkin_402s_v255():
+    """v2.5.5: the /play and /check-in 402 descriptions (live challenge
+    v1 body + v2 header, x402 manifest endpoints, OpenAPI
+    x-payment-info) carry the natural discovery phrases agents query
+    on: sleep music, stress relief, autonomic, HRV session. The
+    repeatable-session wording stays intact; prices unchanged at
+    $0.05."""
+    phrases = ["sleep music", "stress relief", "autonomic", "HRV session"]
+    for path in ["/play", "/check-in"]:
+        r = client.get(path, params={"track_id": "midnight", "session_id": "t1"})
+        assert r.status_code == 402, path
+        v1_desc = r.json()["accepts"][0]["description"]
+        v2 = json.loads(base64.b64decode(r.headers["payment-required"]))
+        v2_desc = v2["resource"]["description"]
+        for desc in (v1_desc, v2_desc):
+            for phrase in phrases:
+                assert phrase in desc, (path, phrase)
+            assert "Repeatable daily measured session" in desc, path
+        assert r.json()["accepts"][0]["maxAmountRequired"] == "50000"
+        assert v2["accepts"][0]["amount"] == "50000"
+    for mpath in ["/.well-known/x402", "/.well-known/x402.json"]:
+        m = client.get(mpath).json()
+        for ep_path in ["/play", "/check-in"]:
+            ep = next(e for e in m["endpoints"] if e["path"] == ep_path)
+            for phrase in phrases:
+                assert phrase in ep["description"], (mpath, ep_path, phrase)
+            assert ep["price_usd"] == 0.05
+            assert ep["maxAmountRequired"] == "50000"
+            assert ep["payTo"] == "0x8da12fca05e38aeda66f112fcf2ef6036c7bd666"
+    spec = client.get("/openapi.json").json()
+    for op_path in ["/play", "/check-in"]:
+        xpi = spec["paths"][op_path]["get"]["x-payment-info"]["description"]
+        for phrase in phrases:
+            assert phrase in xpi, (op_path, phrase)
 
 
 def test_well_known_x402_manifest_includes_session_plays():
@@ -1159,7 +1195,7 @@ def test_play_repeatable_wording_v252():
     spec = client.get("/openapi.json").json()
     assert REPEAT_SENTENCE in spec["info"]["description"]
     assert REPEAT_SENTENCE in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.4"
+    assert spec["info"]["version"] == "2.5.5"
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tool = next(t for t in r.json()["result"]["tools"] if t["name"] == "play_track_session")
     assert REPEAT_SENTENCE in tool["description"]

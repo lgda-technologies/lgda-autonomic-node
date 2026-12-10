@@ -80,6 +80,14 @@ What changed from v1 (see README.md for the full list):
   Allow-Origin so the public receipt verifier page can fetch it
   cross-origin. No credentials, no price/payment/settlement change,
   no new endpoint.
+- v2.5.5 adds the natural discovery phrases to the /play and
+  /check-in 402 descriptions (live 402 challenge, /.well-known/
+  x402.json manifest, OpenAPI x-payment-info): "Use it for sleep
+  music, stress relief, autonomic nervous-system check-ins, and any
+  HRV session." Same sentence the 402 Index listing already
+  carries, so agent registries that scan the node's own 402 text
+  find LGDA on plain-language queries. No price, payment,
+  settlement, catalog or endpoint change.
 
 Wording: "wellness music". Not a medical device; rPPG-derived HRV
 values are estimates; for research and educational use only.
@@ -233,6 +241,17 @@ REPEATABLE_SESSION_SENTENCE = (
 )
 # v2 resource tags carried by the /play and /check-in 402s.
 REPEATABLE_SESSION_TAGS = ["repeatable-session", "daily-measured-session"]
+
+# Natural discovery phrases (v2.5.5): the same sentence the 402 Index
+# listing already carries, appended to the /play and /check-in 402
+# descriptions (live challenge, x402 manifest, OpenAPI x-payment-info)
+# so agent registries that scan the node's own 402 text find LGDA on
+# plain-language queries: "sleep music", "stress relief", "autonomic",
+# "HRV session".
+NATURAL_PHRASES_SENTENCE = (
+    "Use it for sleep music, stress relief, autonomic nervous-system "
+    "check-ins, and any HRV session."
+)
 
 # ---------------------------------------------------------------- catalog
 
@@ -406,7 +425,7 @@ app = FastAPI(
         "music evidence and signed HRV session receipts. "
         + DISCLAIMER
     ),
-    version="2.5.4",
+    version="2.5.5",
     contact={"name": "LGDA Technologies", "email": "solheefinery@gmail.com"},
 )
 
@@ -714,7 +733,7 @@ def _facilitator_post(path: str, payload: dict) -> dict:
     # which 403s urllib's default "Python-urllib/3.12" User-Agent.
     # Verified 2026-11-17: this UA passes, urllib's does not.
     rail = _FACILITATOR_OVERRIDE.get() or FACILITATORS[0]
-    headers = {"User-Agent": "lgda-music-node/2.5.4"}
+    headers = {"User-Agent": "lgda-music-node/2.5.5"}
     if rail.get("auth") == "cdp-jwt":
         headers["Authorization"] = "Bearer " + _cdp_jwt(
             "POST", "/platform/v2/x402" + path)
@@ -874,7 +893,7 @@ def album_or_404(album_id: str) -> dict:
 
 HOMEPAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>LGDA Autonomic Pacing Node</title></head><body>
-<h1>LGDA Autonomic Pacing Node (v2.5.4)</h1>
+<h1>LGDA Autonomic Pacing Node (v2.5.5)</h1>
 <p>Machine-readable front door for the LGDA Technologies wellness music
 catalog — 27 tracks across 9 albums. AI agents discover this node via
 the <a href="/mcp">MCP manifest</a>, pay per track ($5.99) or album
@@ -911,7 +930,7 @@ def healthz():
     loaded = sum(1 for t in TRACKS if audio_path(t).exists())
     return {
         "status": "ok",
-        "version": "2.5.4",
+        "version": "2.5.5",
         "tracks": len(TRACKS),
         "albums": len(ALBUMS),
         "audio_files_loaded": loaded,
@@ -1029,7 +1048,7 @@ def x402_manifest() -> dict:
             "method": "GET",
             "description": (
                 f"Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — calm music session play, music to calm down or focus music listening in an HRV measured session: {track['title']} "
-                f"({track['album']}) — one $0.05 play, MP3, RMSSD music evidence; music to calm down, no ownership"
+                f"({track['album']}) — one $0.05 play, MP3, RMSSD music evidence; music to calm down, no ownership. " + NATURAL_PHRASES_SENTENCE
             ),
             "accepts": [x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC)],
             "inputSchema": {
@@ -1115,7 +1134,7 @@ def x402_manifest() -> dict:
             "method": "GET",
             "description": (
                 f"Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — daily measured check-in, calm music session play, music to calm down or focus music listening in an HRV measured session: {track['title']} "
-                f"({track['album']}) — one $0.05 play, MP3, RMSSD music evidence; music to calm down, no ownership. {REPEATABLE_SESSION_SENTENCE}"
+                f"({track['album']}) — one $0.05 play, MP3, RMSSD music evidence; music to calm down, no ownership. {REPEATABLE_SESSION_SENTENCE} " + NATURAL_PHRASES_SENTENCE
             ),
             "accepts": [x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC)],
             "inputSchema": {
@@ -1161,7 +1180,7 @@ def x402_manifest() -> dict:
         {
             "path": "/play",
             "method": "GET",
-            "description": "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — play one calm music track once, music to calm down or focus music in an HRV measured session (MP3, $0.05, RMSSD music evidence, no ownership). " + REPEATABLE_SESSION_SENTENCE,
+            "description": "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — play one calm music track once, music to calm down or focus music in an HRV measured session (MP3, $0.05, RMSSD music evidence, no ownership). " + REPEATABLE_SESSION_SENTENCE + " " + NATURAL_PHRASES_SENTENCE,
             "price_usd": SESSION_PLAY_PRICE_USD,
             "maxAmountRequired": str(SESSION_PLAY_PRICE_ATOMIC),
             "network": network,
@@ -1173,7 +1192,7 @@ def x402_manifest() -> dict:
         {
             "path": "/check-in",
             "method": "GET",
-            "description": "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — daily measured check-in: a scheduled (daily/weekly) calm music session play, music to calm down or focus music in an HRV measured session (MP3, $0.05 per run, RMSSD music evidence, no ownership). " + REPEATABLE_SESSION_SENTENCE + " Each settled run is recorded in the per-agent repeat ledger at GET /check-in/history.",
+            "description": "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — daily measured check-in: a scheduled (daily/weekly) calm music session play, music to calm down or focus music in an HRV measured session (MP3, $0.05 per run, RMSSD music evidence, no ownership). " + REPEATABLE_SESSION_SENTENCE + " Each settled run is recorded in the per-agent repeat ledger at GET /check-in/history. " + NATURAL_PHRASES_SENTENCE,
             "price_usd": SESSION_PLAY_PRICE_USD,
             "maxAmountRequired": str(SESSION_PLAY_PRICE_ATOMIC),
             "network": network,
@@ -1256,7 +1275,7 @@ def server_card() -> dict:
     return {
         "$schema": SERVER_CARD_SCHEMA,
         "name": "io.github.lgda-technologies/lgda-autonomic-node",
-        "version": "2.5.4",
+        "version": "2.5.5",
         "title": "LGDA Autonomic Pacing Node",
         "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
         "websiteUrl": BASE_URL,
@@ -1369,7 +1388,7 @@ def agent_card() -> dict:
             "founder": "Tahmire Robinson",
             "url": "https://lgda-technologies.github.io/lgda-room/",
         },
-        "version": "2.5.4",
+        "version": "2.5.5",
         "capabilities": {
             "streaming": False,
             "pushNotifications": False,
@@ -1742,7 +1761,7 @@ PLAY_X_PAYMENT_INFO = {
             "ownership, no file retention, no session token; signed "
             "receipt via /verify-session receipt_kind=play. track_id and session_id are required to "
             "complete a play; an unpaid request returns HTTP 402 "
-            "with the x402 challenge."
+            "with the x402 challenge. " + NATURAL_PHRASES_SENTENCE
         ),
     }
 }
@@ -1769,11 +1788,11 @@ def _play_pricing(track_id: Optional[str]) -> tuple:
         return SESSION_PLAY_PRICE_ATOMIC, (
             f"Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — "
             f"calm music session play, music to calm down or focus music listening in an HRV measured session: {track['title']} (MP3) — "
-            "one play, RMSSD music evidence, no ownership. " + REPEATABLE_SESSION_SENTENCE
+            "one play, RMSSD music evidence, no ownership. " + REPEATABLE_SESSION_SENTENCE + " " + NATURAL_PHRASES_SENTENCE
         )
     return SESSION_PLAY_PRICE_ATOMIC, (
         "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — "
-        "calm music session play, music to calm down or focus music listening in an HRV measured session (MP3) — one play, RMSSD music evidence, no ownership. " + REPEATABLE_SESSION_SENTENCE
+        "calm music session play, music to calm down or focus music listening in an HRV measured session (MP3) — one play, RMSSD music evidence, no ownership. " + REPEATABLE_SESSION_SENTENCE + " " + NATURAL_PHRASES_SENTENCE
     )
 
 
@@ -2092,7 +2111,7 @@ CHECKIN_X_PAYMENT_INFO = {
             "receipt via /verify-session receipt_kind=play; run "
             "history at GET /check-in/history?agent_id=... track_id "
             "and session_id are required to complete a check-in; an "
-            "unpaid request returns HTTP 402 with the x402 challenge."
+            "unpaid request returns HTTP 402 with the x402 challenge. " + NATURAL_PHRASES_SENTENCE
         ),
     }
 }
@@ -2107,11 +2126,11 @@ def _checkin_pricing(track_id: Optional[str]) -> tuple:
         return SESSION_PLAY_PRICE_ATOMIC, (
             f"Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — "
             f"daily measured check-in, calm music session play, music to calm down or focus music listening in an HRV measured session: {track['title']} (MP3) — "
-            "one play, RMSSD music evidence, no ownership. " + REPEATABLE_SESSION_SENTENCE
+            "one play, RMSSD music evidence, no ownership. " + REPEATABLE_SESSION_SENTENCE + " " + NATURAL_PHRASES_SENTENCE
         )
     return SESSION_PLAY_PRICE_ATOMIC, (
         "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — "
-        "daily measured check-in, calm music session play, music to calm down or focus music listening in an HRV measured session (MP3) — one play, RMSSD music evidence, no ownership. " + REPEATABLE_SESSION_SENTENCE
+        "daily measured check-in, calm music session play, music to calm down or focus music listening in an HRV measured session (MP3) — one play, RMSSD music evidence, no ownership. " + REPEATABLE_SESSION_SENTENCE + " " + NATURAL_PHRASES_SENTENCE
     )
 
 
@@ -2294,7 +2313,7 @@ def _stripe_api(method: str, path: str, data: dict | None = None) -> dict:
     Raises HTTPException(502) on transport or Stripe API errors. Never
     logs or returns the secret key.
     """
-    headers = {"User-Agent": "lgda-music-node/2.5.4"}
+    headers = {"User-Agent": "lgda-music-node/2.5.5"}
     try:
         with httpx.Client(timeout=30, headers=headers,
                           auth=(STRIPE_SECRET_KEY, "")) as client:
@@ -2364,7 +2383,7 @@ def _stripe_checkout_create(track_id: Optional[str] = None,
 
 def _stripe_api_with_headers(method: str, path: str, data: dict,
                              extra_headers: dict) -> dict:
-    headers = {"User-Agent": "lgda-music-node/2.5.4", **extra_headers}
+    headers = {"User-Agent": "lgda-music-node/2.5.5", **extra_headers}
     try:
         with httpx.Client(timeout=30, headers=headers,
                           auth=(STRIPE_SECRET_KEY, "")) as client:
@@ -2650,7 +2669,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         track_ids = list(ALBUMS[req.album_id]["track_ids"])
     receipt = {
         "node": "lgda-autonomic-node",
-        "version": "2.5.4",
+        "version": "2.5.5",
         "session_id": req.session_id,
         "agent_id": req.agent_id,
         "track_ids": track_ids,
@@ -2878,7 +2897,7 @@ def prefer_track(req: PreferenceRequest):
         preference = {
             "receipt_type": "preference",
             "node": "lgda-autonomic-node",
-            "version": "2.5.4",
+            "version": "2.5.5",
             "agent_id": req.agent_id,
             "payer": payer,
             "track_id": req.track_id,
@@ -3019,7 +3038,7 @@ def citizen_register(req: CitizenRegisterRequest):
         "registration": _citizen_signed({
             "receipt_type": "citizen-registration",
             "node": "lgda-autonomic-node",
-            "version": "2.5.4",
+            "version": "2.5.5",
             "agent_id": req.agent_id,
             "role": citizen["role"],
             "issued_at": int(time.time()),
@@ -3064,7 +3083,7 @@ def citizen_work(req: CitizenWorkRequest):
         "work_receipt": _citizen_signed({
             "receipt_type": "work",
             "node": "lgda-autonomic-node",
-            "version": "2.5.4",
+            "version": "2.5.5",
             "agent_id": req.agent_id,
             "work_type": req.work_type,
             "evidence_hash": evidence_hash,
@@ -3134,7 +3153,7 @@ def citizen_outcome(req: CitizenOutcomeRequest):
     return _citizen_signed({
         "receipt_type": "play-outcome",
         "node": "lgda-autonomic-node",
-        "version": "2.5.4",
+        "version": "2.5.5",
         "agent_id": req.agent_id,
         "session_id": req.session_id,
         "track_ids": [req.track_id],
@@ -3330,7 +3349,7 @@ def manifest() -> dict:
         "schema_version": "lgda-mcp-manifest/1",
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Pacing Node",
-        "version": "2.5.4",
+        "version": "2.5.5",
         "description": (
             "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
             "(27 tracks, 9 albums; music to calm down) + signed HRV/RMSSD session receipts. The music is the "
@@ -3423,7 +3442,7 @@ async def mcp_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.4"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.5"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
