@@ -70,7 +70,7 @@ def test_manifest_tools_exist():
     m = r.json()
     assert m["schema_version"] == "lgda-mcp-manifest/1"
     assert m["name"] == "lgda-autonomic-node"
-    assert m["version"] == "2.5.0"
+    assert m["version"] == "2.5.1"
     names = {t["name"] for t in m["tools"]}
     assert names == {
         "list_catalog",
@@ -142,7 +142,7 @@ def test_healthz():
     r = client.get("/healthz")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
-    assert r.json()["version"] == "2.5.0"
+    assert r.json()["version"] == "2.5.1"
     assert r.json()["x402_versions"] == [1, 2]
     assert r.json()["tracks"] == 27
     assert r.json()["audio_files_loaded"] == 0  # test audio dir is empty
@@ -678,7 +678,7 @@ def test_server_card_and_ai_catalog():
     assert card["$schema"] == "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
     assert card["name"] == "io.github.lgda-technologies/lgda-autonomic-node"
     assert card["name"].count("/") == 1
-    assert card["version"] == "2.5.0"
+    assert card["version"] == "2.5.1"
     assert len(card["description"]) <= 100
     assert card["remotes"][0]["type"] == "streamable-http"
     assert card["remotes"][0]["url"] == "https://lgda-music.fly.dev/mcp"
@@ -735,7 +735,7 @@ def test_openapi_x_guidance_and_x_payment_info():
     spec = client.get("/openapi.json").json()
     assert "x-guidance" in spec["info"]
     assert "402" in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.0"
+    assert spec["info"]["version"] == "2.5.1"
     for method in ["get", "post"]:
         op = spec["paths"]["/stream"][method]
         pay = op["x-payment-info"]
@@ -782,7 +782,8 @@ def test_calm_play_alias_returns_402_with_calm_resource():
         "https://lgda-music.fly.dev/calm/play?track_id=midnight&session_id=t1"
     )
     description = body["accepts"][0]["description"]
-    assert "Calm music" in description
+    assert "calm music" in description.lower()
+    assert "music to calm down" in description
     assert "focus music" in description
     assert "HRV measured session" in description
     v2 = json.loads(base64.b64decode(r.headers["payment-required"]))
@@ -947,6 +948,32 @@ def test_play_bazaar_extension_in_v2_402():
     assert baz["info"]["output"]["type"] == "binary"
     assert baz["info"]["output"]["format"] == "audio/mpeg"
     jsonschema.validate(instance=baz["info"], schema=baz["schema"])
+
+
+def test_play_sweeper_wording_v251():
+    """v2.5.1: the /play 402, /.well-known/x402.json and /openapi.json
+    all carry the sweeper wording agents query on: wellness music,
+    finished human-recorded song, $0.05, no account, no prompt,
+    no wait, signed receipt, HRV/RMSSD. Prices unchanged."""
+    import jsonschema
+
+    sw = "wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD"
+    r = client.get("/play", params={"track_id": "midnight", "session_id": "t1"})
+    assert r.status_code == 402
+    v2 = json.loads(base64.b64decode(r.headers["payment-required"]))
+    assert sw.lower() in v2["resource"]["description"].lower()
+    assert "bazaar" in v2["extensions"]
+    assert v2["accepts"][0]["amount"] == "50000"
+    assert r.json()["accepts"][0]["maxAmountRequired"] == "50000"
+    for path in ["/.well-known/x402", "/.well-known/x402.json"]:
+        m = client.get(path).json()
+        assert sw.lower() in m["description"].lower()
+        play_ep = [e for e in m["endpoints"] if e["path"] == "/play"][0]
+        assert sw.lower() in play_ep["description"].lower()
+    spec = client.get("/openapi.json").json()
+    assert sw.lower() in spec["info"]["description"].lower()
+    assert sw.lower() in spec["info"]["x-guidance"].lower()
+    assert spec["info"]["version"] == "2.5.1"
 
 
 def test_well_known_x402_manifest_includes_session_plays():
