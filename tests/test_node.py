@@ -341,7 +341,7 @@ def test_402_dual_serve_v1_body_v2_header():
         assert acc["scheme"] == "exact"
         assert acc["network"] == "eip155:84532"  # CAIP-2, not "base-sepolia"
         assert acc["amount"] == "5990000"  # v2 field name
-        assert "maxAmountRequired" not in acc
+        assert acc["maxAmountRequired"] == "5990000"  # additive registry-verifier mirror
         assert acc["asset"] == "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
         assert acc["payTo"] == "0x8da12fca05e38aeda66f112fcf2ef6036c7bd666"
         assert acc["extra"] == {"name": "USDC", "version": "2"}
