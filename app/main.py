@@ -4426,7 +4426,7 @@ def icon_png():
 
 @app.get("/logo.svg", tags=["directory"])
 def logo_svg():
-    return FileResponse(ROOT / "assets" / "logo.svg", media_type="image/svg+xml")
+    return FileResponse(ROOT / "app" / "static" / "logo.svg", media_type="image/svg+xml")
 
 
 @app.get("/.well-known/openai-apps-challenge", tags=["directory"])
