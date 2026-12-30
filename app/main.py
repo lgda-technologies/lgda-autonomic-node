@@ -1367,6 +1367,22 @@ def x402_manifest() -> dict:
     })
     door_rank = {"/evidence": 0, "/play": 1, "/check-in": 2}
     endpoints.sort(key=lambda e: door_rank.get(e["path"], 3))
+    # tools[] mirrors resources[] $0.05-first for registries that
+    # publish tools (x402market schema: name/method/path/paid/price/
+    # currency/scheme/network/asset/amount/payTo/accepts).
+    def _tool(r):
+        amt = r["accepts"][0]["amount"]
+        name = r["resource"].split("?")[0].rsplit("/", 1)[-1]
+        if "track_id=" in r["resource"]:
+            name += "-" + r["resource"].split("track_id=")[1].split("&")[0]
+        return {
+            "name": name, "method": "GET", "path": r["resource"],
+            "paid": True, "price": f"{int(amt) / 1_000_000:.2f}",
+            "currency": "USDC", "scheme": "exact", "network": network,
+            "asset": asset, "amount": amt, "payTo": PAY_TO_ADDRESS,
+            "accepts": r["accepts"], "description": r["description"],
+        }
+    tools = [_tool(r) for r in resources]
     return {
         "x402Version": 2,
         "name": "LGDA Autonomic Pacing Node",
@@ -1381,6 +1397,7 @@ def x402_manifest() -> dict:
         "payTo": PAY_TO_ADDRESS,
         "scheme": "exact",
         "resources": resources,
+        "tools": tools,
         "endpoints": endpoints,
         "pricing_ladder": pricing_ladder(),
         "catalog": f"{BASE_URL}/catalog",

@@ -22,6 +22,11 @@ def test_manifest_005_first_with_base_url():
     assert len(man["description"]) < 500
     assert man["description"].index("$0.05") < man["description"].index("$5.99")
     assert all(len(r["description"]) < 500 for r in man["resources"])
+    assert [t["name"] for t in man["tools"][:3]] == ["evidence", "play", "check-in"]
+    assert all(t["paid"] and t["currency"] == "USDC" for t in man["tools"])
+    assert man["tools"][0]["price"] == "0.05"
+    assert man["tools"][0]["amount"] == "50000"
+    assert man["tools"][0]["path"].startswith("https://")
 
 
 def test_llms_txt():
