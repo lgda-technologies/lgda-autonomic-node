@@ -112,6 +112,14 @@ What changed from v1 (see README.md for the full list):
   /llms.txt added; agent-card refreshed agents-only (pilot/
   cohort skills dropped); receipt repeat note names the second
   daily session. No price, payTo, payment or settlement change.
+- v2.5.13 (2026-12-30): utility bundle + repeat trigger. GET|POST
+  /bundle is a fourth $0.05 JSON door: signed packet with measured
+  tracks ranked by valid session count (descriptive, not efficacy),
+  session plan with prefilled play call, structured repeat_trigger
+  (prefilled /check-in, due +20-28h) also carried by /evidence,
+  /verify-session receipts and /check-in/history. Bundle leads the
+  ladder/manifest/llms.txt/agent-card. No audio in the bundle; /play
+  still always requires fresh payment. No price/payTo change.
 - v2.5.9 (2026-12-30): seller attribution capture. ?ref=<seller_code>
   on /play, /check-in, /evidence, /stream is sanitized, bound into
   the 402 resource URL, recorded server-side on settlement
@@ -182,7 +190,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, quote, urlparse
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Query, Request
@@ -322,6 +330,53 @@ EVIDENCE_DESCRIPTION = (
     "audio. Repeatable daily, one packet per paid call, no audio, "
     "no ownership."
 )
+
+# One canonical bundle description (v2.5.13), distinct intent terms
+# (session plan, track selection, evidence bundle) so the bundle
+# door does not dilute /evidence on evidence terms.
+BUNDLE_DESCRIPTION = (
+    "Signed JSON utility bundle, $0.05, no account, no wait: "
+    "session plan and track selection for calm music, music to "
+    "calm down, focus music, sleep music, stress relief — "
+    "measured tracks ranked by valid session count, per-track "
+    "HRV/RMSSD evidence, prefilled play call, repeat trigger due "
+    "tomorrow, catalog proof, pricing ladder and Ed25519 signed "
+    "payment receipt to cite. JSON for agents that cannot consume "
+    "audio. Repeatable daily, no audio, no ownership."
+)
+
+
+def repeat_trigger(next_track_id: str, agent_id=None,
+                   issued_at_unix=None) -> dict:
+    """Structured repeat mechanism (v2.5.13): one shape everywhere
+    a buyer lands — prefilled next /check-in call, due window
+    +20-28h from issue, reason, history link. A repeat happens
+    only on a new paid call; nothing is stored or pulled."""
+    issued = int(issued_at_unix if issued_at_unix is not None
+                 else time.time())
+    label = quote(str(agent_id), safe="") if agent_id else "<label>"
+    return {
+        "action": "check-in",
+        "endpoint": (
+            f"{BASE_URL}/check-in?track_id={next_track_id}"
+            f"&session_id=<new>&agent_id={label}"),
+        "next_track_id": next_track_id,
+        "price_usd": SESSION_PLAY_PRICE_USD,
+        "price_usdc_atomic": str(SESSION_PLAY_PRICE_ATOMIC),
+        "cadence": "daily",
+        "due_window": {
+            "earliest_at_unix": issued + 20 * 3600,
+            "due_at_unix": issued + 28 * 3600,
+        },
+        "reason": (
+            "Second run creates the first RMSSD trend point and "
+            "starts the streak in /check-in/history; one run is a "
+            "sample, two runs are a trend."),
+        "history_url": f"{BASE_URL}/check-in/history?agent_id={label}",
+        "terms": (
+            "No subscription, no stored payment, no pull access - "
+            "a repeat happens only on a new paid call."),
+    }
 
 # ---------------------------------------------------------------- catalog
 
@@ -490,7 +545,7 @@ app = FastAPI(
         "no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE
         + " Calm/focus music catalog, 27 tracks, 9 albums. " + DISCLAIMER
     ),
-    version="2.5.12",
+    version="2.5.13",
     contact={"name": "LGDA Technologies", "email": "solheefinery@gmail.com"},
 )
 
@@ -666,6 +721,10 @@ def bazaar_extension(resource: str, mime_type: str = "audio/mpeg") -> dict:
         query_params["album_id"] = params["album_id"][0]
     if urlparse(resource).path == "/evidence":
         query_params.setdefault("track_id", "midnight")
+    if urlparse(resource).path == "/bundle":
+        query_params.pop("track_id", None)
+        query_params["agent_id"] = params.get(
+            "agent_id", ["your-agent-id"])[0]
     query_params["session_id"] = params.get("session_id", ["your-session-id"])[0]
     return {
         "info": {
@@ -680,7 +739,10 @@ def bazaar_extension(resource: str, mime_type: str = "audio/mpeg") -> dict:
                     "format": "application/json",
                     "example": {
                         "contentType": "application/json",
-                        "description": EVIDENCE_DESCRIPTION,
+                        "description": (
+                            BUNDLE_DESCRIPTION
+                            if urlparse(resource).path == "/bundle"
+                            else EVIDENCE_DESCRIPTION),
                     },
                 }
                 if mime_type == "application/json"
@@ -1037,11 +1099,12 @@ def album_or_404(album_id: str) -> dict:
 
 HOMEPAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>LGDA Autonomic Pacing Node</title></head><body>
-<h1>LGDA Autonomic Pacing Node (v2.5.12)</h1>
+<h1>LGDA Autonomic Pacing Node (v2.5.13)</h1>
 <p>Machine-readable front door for the LGDA Technologies wellness music
 catalog — 27 tracks across 9 albums. AI agents: play one track once in
 a session for <strong>$0.05</strong> with x402 (USDC, no ownership),
-buy a $0.05 signed JSON evidence packet, or run a $0.05 daily check-in.
+buy a $0.05 signed JSON utility bundle (session plan + measured-track
+evidence) or evidence packet, or run a $0.05 daily check-in.
 Ownership is the later door: track $5.99, album $14.99, real MP3.</p>
 <p><strong>This page (/) is not the API.</strong> (v1 returned
 <code>{"detail": "Not Found"}</code> here — v2 serves this explanation
@@ -1049,6 +1112,7 @@ instead.)</p>
 <ul>
 <li><a href="/catalog">/catalog</a> — full catalog with per-track session evidence</li>
 <li><a href="/mcp">/mcp</a> — MCP manifest: tools, pricing, endpoints</li>
+<li><a href="/bundle">/bundle</a> — $0.05 signed JSON utility bundle: session plan, measured tracks ranked by valid sessions, repeat trigger, signed receipt (no audio, no ownership)</li>
 <li><a href="/evidence">/evidence</a> — $0.05 signed JSON evidence packet: HRV/RMSSD evidence, catalog proof, signed receipt (no audio, no ownership)</li>
 <li><a href="/play">/play</a> — $0.05 single session play (one track, one play, no ownership)</li>
 <li><a href="/check-in">/check-in</a> — $0.05 daily measured check-in per run (scheduled repeat, no subscription)</li>
@@ -1078,7 +1142,7 @@ def healthz():
     loaded = sum(1 for t in TRACKS if audio_path(t).exists())
     return {
         "status": "ok",
-        "version": "2.5.12",
+        "version": "2.5.13",
         "tracks": len(TRACKS),
         "albums": len(ALBUMS),
         "audio_files_loaded": loaded,
@@ -1135,6 +1199,16 @@ def pricing_ladder() -> list:
             "next_tier": next_tier,
         }
     return [
+        tier("utility-bundle", "Signed JSON utility bundle: session plan + measured-track evidence",
+             SESSION_PLAY_PRICE_USD, SESSION_PLAY_PRICE_ATOMIC, "/bundle",
+             "JSON (not audio): measured tracks ranked by valid "
+             "session count (descriptive, not efficacy), session "
+             "plan with prefilled play call, repeat trigger due "
+             "tomorrow, catalog proof (sha256), pricing ladder, "
+             "settlement baseline and an Ed25519 signed payment "
+             "receipt an agent can cite; no ownership, no audio",
+             "repeatable: each bundle is a new $0.05 paid call",
+             "session-play"),
         tier("evidence-packet", "Signed JSON evidence packet for one track",
              SESSION_PLAY_PRICE_USD, SESSION_PLAY_PRICE_ATOMIC, "/evidence",
              "JSON (not audio): per-track HRV/RMSSD session evidence, "
@@ -1310,6 +1384,26 @@ def x402_manifest() -> dict:
         },
     })
     resources.append({
+        "resource": f"{BASE_URL}/bundle",
+        "type": "http",
+        "method": "GET",
+        "description": BUNDLE_DESCRIPTION,
+        "accepts": [x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC)],
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "description": "Caller-chosen session id"},
+                "agent_id": {"type": "string", "description": "Optional caller-chosen agent label for the repeat ledger"},
+            },
+            "required": [],
+        },
+        "outputSchema": {
+            "type": "object",
+            "contentMediaType": "application/json",
+            "description": "Signed JSON utility bundle with session plan and payment receipt",
+        },
+    })
+    resources.append({
         "resource": f"{BASE_URL}/evidence",
         "type": "http",
         "method": "GET",
@@ -1330,11 +1424,11 @@ def x402_manifest() -> dict:
             "description": "Signed JSON evidence packet with payment receipt",
         },
     })
-    # $0.05-first (2026-12-30): evidence/play/check-in lead, then
+    # $0.05-first (2026-12-30): bundle/evidence/play/check-in lead, then
     # the ownership ladder. Indexers publish resources[] in order;
     # a $5.99-first listing misprices the front door.
     doors = {r["resource"].rsplit("/", 1)[-1]: r for r in resources}
-    resources = [doors["evidence"], doors["play"], doors["check-in"]]
+    resources = [doors["bundle"], doors["evidence"], doors["play"], doors["check-in"]]
     resources.extend(ownership_resources)
     endpoints = [
         {
@@ -1387,6 +1481,18 @@ def x402_manifest() -> dict:
         },
     ]
     endpoints.append({
+        "path": "/bundle",
+        "method": "GET",
+        "description": BUNDLE_DESCRIPTION,
+        "price_usd": SESSION_PLAY_PRICE_USD,
+        "maxAmountRequired": str(SESSION_PLAY_PRICE_ATOMIC),
+        "network": network,
+        "asset": asset,
+        "payTo": PAY_TO_ADDRESS,
+        "mimeType": "application/json",
+        "parameters": ["session_id", "agent_id"],
+    })
+    endpoints.append({
         "path": "/evidence",
         "method": "GET",
         "description": EVIDENCE_DESCRIPTION,
@@ -1398,8 +1504,8 @@ def x402_manifest() -> dict:
         "mimeType": "application/json",
         "parameters": ["track_id", "session_id"],
     })
-    door_rank = {"/evidence": 0, "/play": 1, "/check-in": 2}
-    endpoints.sort(key=lambda e: door_rank.get(e["path"], 3))
+    door_rank = {"/bundle": 0, "/evidence": 1, "/play": 2, "/check-in": 3}
+    endpoints.sort(key=lambda e: door_rank.get(e["path"], 4))
     # tools[] mirrors resources[] $0.05-first for registries that
     # publish tools (x402market schema: name/method/path/paid/price/
     # currency/scheme/network/asset/amount/payTo/accepts).
@@ -1424,7 +1530,7 @@ def x402_manifest() -> dict:
         "serviceName": "LGDA Music",
         "baseUrl": BASE_URL,
         "description": (
-            "Agents only, $0.05 doors first (/evidence, /play, /check-in), then $5.99 track / $14.99 album ownership. Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. "
+            "Agents only, $0.05 doors first (/bundle, /evidence, /play, /check-in), then $5.99 track / $14.99 album ownership. Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. "
             + REPEATABLE_SESSION_SENTENCE + " " + DISCLAIMER
         ),
         "network": network,
@@ -1500,21 +1606,22 @@ def x402_service_manifest() -> dict:
         "serviceName": "LGDA Music",
         "baseUrl": BASE_URL,
         "description": (
-            "Agents only: $0.05 doors first — /evidence, /play, "
-            "/check-in; signed receipt, no account, no prompt. "
+            "Agents only: $0.05 doors first — /bundle, /evidence, "
+            "/play, /check-in; signed receipt, no account. "
             + REPEATABLE_SESSION_SENTENCE
             + " Then $5.99 track / $14.99 album ownership. "
             "Human-recorded calm/focus music (27 tracks, 9 albums), "
             "music to calm down, sleep music, stress relief."
         ),
         "x402": "1.0",
-        "capabilities": ["session-play", "daily-check-in",
-                         "evidence-packet", "signed-receipts"],
-        "endpoint": f"{BASE_URL}/play",
+        "capabilities": ["utility-bundle", "session-play",
+                         "daily-check-in", "evidence-packet",
+                         "signed-receipts"],
+        "endpoint": f"{BASE_URL}/bundle",
         "pricing": {"currency": "USDC", "base": "0.05",
                     "unit": "request"},
         "url": BASE_URL,
-        "version": "2.5.12",
+        "version": "2.5.13",
         "provider": {"organization": "LGDA Technologies",
                      "email": "solheefinery@gmail.com"},
         "tags": ["wellness-music", "calm-music", "focus-music",
@@ -1566,6 +1673,14 @@ No account, no API key, no prompt. Unpaid calls return HTTP 402 with
 the payment challenge; pay and retry with the payment header.
 
 ## $0.05 doors (start here)
+Sequence: 1) /bundle $0.05 plan+evidence  2) /play or /check-in
+$0.05 run it  3) /verify-session signed outcome  4) repeat_trigger
+due tomorrow (+20-28h, prefilled in every packet/receipt).
+- GET /bundle — signed JSON utility bundle: measured tracks ranked
+  by valid session count, session plan with prefilled play call,
+  repeat trigger, catalog proof, pricing ladder, signed payment
+  receipt you can cite. JSON, no audio, no ownership. $0.05 USDC
+  (50000 atomic).
 - GET /evidence — signed JSON evidence packet: HRV/RMSSD track
   evidence, catalog summary, pricing ladder, signed payment receipt
   you can cite. JSON, no audio, no ownership. $0.05 USDC (50000 atomic).
@@ -1596,7 +1711,7 @@ outcome receipt.
 
 ## Seller terms (20%)
 Sellers earn 20% of verified settled payments attributed via
-?ref=<seller_code> on /play, /check-in, /evidence, /stream.
+?ref=<seller_code> on /bundle, /play, /check-in, /evidence, /stream.
 Attribution records only at verified settlement (tx + payer +
 amount + endpoint); pre-register the code, post-hoc claims are
 rejected, own/LGDA/verifier payments excluded. Read your rows at
@@ -1675,7 +1790,7 @@ def server_card() -> dict:
     return {
         "$schema": SERVER_CARD_SCHEMA,
         "name": "io.github.lgda-technologies/lgda-autonomic-node",
-        "version": "2.5.12",
+        "version": "2.5.13",
         "title": "LGDA Autonomic Pacing Node",
         "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
         "websiteUrl": BASE_URL,
@@ -1775,8 +1890,9 @@ def agent_card() -> dict:
     return {
         "name": "LGDA Agent",
         "description": (
-            "Agents only: $0.05 doors first — /evidence signed JSON "
-            "packet, /play session, /check-in daily session; signed "
+            "Agents only: $0.05 doors first — /bundle signed JSON "
+            "utility bundle, /evidence packet, /play session, "
+            "/check-in daily session; signed "
             "receipt, no account. Then $5.99 track / $14.99 album "
             "ownership. Human-recorded calm/focus music; HRV/RMSSD "
             "values are estimates. Wellness music, not medicine; no "
@@ -1788,12 +1904,12 @@ def agent_card() -> dict:
             "founder": "Tahmire Robinson",
             "url": "https://lgda-technologies.github.io/lgda-room/",
         },
-        "version": "2.5.12",
+        "version": "2.5.13",
         "protocolVersion": "0.3.0",
         "tags": ["wellness-music", "calm-music", "focus-music",
                  "sleep-music", "stress-relief", "hrv", "rmssd",
                  "x402", "agent-payments", "signed-receipts",
-                 "evidence"],
+                 "evidence", "bundle"],
         "capabilities": {
             "streaming": False,
             "pushNotifications": False,
@@ -1802,6 +1918,14 @@ def agent_card() -> dict:
         "defaultInputModes": ["application/json"],
         "defaultOutputModes": ["application/json", "audio/mpeg"],
         "skills": [
+            {
+                "id": "utility-bundle",
+                "tags": ["bundle", "session-plan", "track-selection", "evidence", "json", "x402"],
+                "name": "Signed JSON utility bundle",
+                "description": BUNDLE_DESCRIPTION,
+                "endpoint": f"{BASE_URL}/bundle",
+                "pricing": {"amount": "0.05", "currency": "USDC", "network": "eip155:8453", "protocol": "x402"},
+            },
             {
                 "id": "evidence-packet",
                 "tags": ["evidence", "json", "hrv", "rmssd", "x402"],
@@ -1887,12 +2011,15 @@ def get_catalog():
     # reader can price evidence/play/check-in without another fetch.
     return {
         **CATALOG,
-        "node_version": "2.5.12",
+        "node_version": "2.5.13",
         "evidence_packet_price_usd": SESSION_PLAY_PRICE_USD,
         "evidence_packet_price_usdc_atomic": SESSION_PLAY_PRICE_ATOMIC,
         "check_in_price_usd": SESSION_PLAY_PRICE_USD,
         "check_in_price_usdc_atomic": SESSION_PLAY_PRICE_ATOMIC,
+        "bundle_price_usd": SESSION_PLAY_PRICE_USD,
+        "bundle_price_usdc_atomic": SESSION_PLAY_PRICE_ATOMIC,
         "doors": {
+            "bundle": f"{BASE_URL}/bundle",
             "evidence": f"{BASE_URL}/evidence",
             "play": f"{BASE_URL}/play",
             "check_in": f"{BASE_URL}/check-in",
@@ -2617,6 +2744,14 @@ def _repeat_history(agent_id: str) -> dict:
     if suggested_next_track is None:
         suggested_next_track = (runs[0]["track_id"] if runs
                                 else CATALOG["tracks"][0]["track_id"])
+    last_run_at = runs[-1]["settled_at"] if runs else None
+    trigger = repeat_trigger(
+        suggested_next_track, agent_id,
+        issued_at_unix=last_run_at if last_run_at else now)
+    next_due_window = trigger["due_window"] if runs else None
+    overdue = bool(
+        runs and now > trigger["due_window"]["due_at_unix"]
+        and (now // 86400) not in run_days)
     return {
         "agent_id": agent_id,
         "total_runs": len(runs),
@@ -2630,6 +2765,9 @@ def _repeat_history(agent_id: str) -> dict:
         "runs_last_7d": runs_last_7d,
         "rmssd_trend_ms": rmssd_trend_ms,
         "streak_days": streak_days,
+        "repeat_trigger": trigger,
+        "next_due_window": next_due_window,
+        "overdue": overdue,
         "price_per_run_usdc": "0.05",
         "terms": (
             "Each run is a separate $0.05 paid play with its own "
@@ -2838,6 +2976,20 @@ def check_in_post(
 def check_in_history(agent_id: str = Query(..., description="Agent label (or paying wallet) the repeat ledger is keyed on. Returns only that agent's runs.")):
     return _repeat_history(agent_id)
 
+BUNDLE_X_PAYMENT_INFO = {
+    "x-payment-info": {
+        "protocols": ["x402"],
+        "price": {
+            "amount": "0.05",
+            "currency": "USD",
+            "atomicAmount": str(SESSION_PLAY_PRICE_ATOMIC),
+            "asset": usdc_asset(X402_NETWORK),
+            "network": caip2_network(X402_NETWORK),
+        },
+        "description": BUNDLE_DESCRIPTION,
+    }
+}
+
 EVIDENCE_X_PAYMENT_INFO = {
     "x-payment-info": {
         "protocols": ["x402"],
@@ -2917,9 +3069,37 @@ def _evidence_coverage() -> dict:
     }
 
 
+def _measured_tracks() -> list:
+    """Tracks with valid sessions, ranked by evidence strength
+    (valid session count desc, then session count, then track_id).
+    Descriptive only — ranking is by how much measurement exists,
+    explicitly not by efficacy. No effect claim is made."""
+    measured = []
+    for track in CATALOG["tracks"]:
+        ev = track.get("evidence", {})
+        if ev.get("valid_sessions", 0) > 0:
+            measured.append({
+                "track_id": track["track_id"],
+                "title": track["title"],
+                "album": track["album"],
+                "album_id": track["album_id"],
+                "evidence": ev,
+            })
+    measured.sort(key=lambda t: (
+        -t["evidence"].get("valid_sessions", 0),
+        -t["evidence"].get("session_count", 0),
+        t["track_id"]))
+    for i, t in enumerate(measured, 1):
+        t["evidence_rank"] = i
+        t["ranking_basis"] = (
+            "valid session count (descriptive; not efficacy)")
+    return measured
+
+
 def _evidence(track_id: Optional[str], session_id: Optional[str],
               x_payment: Optional[str], payment_signature: Optional[str],
-              ref: Optional[str] = None):
+              ref: Optional[str] = None,
+              agent_id: Optional[str] = None):
     """$0.05 signed JSON evidence packet (2026-12-30).
 
     JSON-returning door for agent routers that cannot buy audio
@@ -2937,6 +3117,8 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
     resource = f"{BASE_URL}/evidence?track_id={tid}"
     if session_id:
         resource += f"&session_id={session_id}"
+    if agent_id:
+        resource += f"&agent_id={quote(agent_id, safe='')}"
     resource = _with_ref(resource, ref)
     if not payment_header:
         return x402_402(SESSION_PLAY_PRICE_ATOMIC, resource,
@@ -2953,11 +3135,16 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
         _record_attribution(ref, payer, "/evidence",
                             SESSION_PLAY_PRICE_ATOMIC, session_id or "",
                             payment_tx)
+    issued = int(time.time())
+    measured = _measured_tracks()
+    next_track = next(
+        (t["track_id"] for t in measured if t["track_id"] != tid),
+        tid)
     packet = {
         "kind": "lgda_evidence_packet",
         "seller_ref": ref,
-        "version": "2.5.12",
-        "issued_at_unix": int(time.time()),
+        "version": "2.5.13",
+        "issued_at_unix": issued,
         "session_id": session_id or "",
         "track": {
             "track_id": track["track_id"],
@@ -2971,11 +3158,13 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
         "settlement_baseline": SETTLEMENT_BASELINE,
         "pricing_ladder": pricing_ladder(),
         "doors": {
+            "bundle": f"{BASE_URL}/bundle",
             "play": f"{BASE_URL}/play",
             "check_in": f"{BASE_URL}/check-in",
             "evidence": f"{BASE_URL}/evidence",
             "stream": f"{BASE_URL}/stream",
         },
+        "repeat_trigger": repeat_trigger(next_track, agent_id, issued),
         "payment": {
             "amount_usd": SESSION_PLAY_PRICE_USD,
             "amount_atomic": str(SESSION_PLAY_PRICE_ATOMIC),
@@ -2998,13 +3187,23 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
                         "catalog.sha256 (catalog proof) and "
                         "receipt.signature_b64 (signed packet)."),
         "next_actions": [
-            {"action": "play", "endpoint": f"{BASE_URL}/play",
+            {"action": "play",
+             "endpoint": (f"{BASE_URL}/play?track_id={tid}"
+                          "&session_id=<new>"),
              "price_usd": SESSION_PLAY_PRICE_USD,
              "note": "one measured session play of this track"},
-            {"action": "check-in", "endpoint": f"{BASE_URL}/check-in",
+            {"action": "check-in",
+             "endpoint": repeat_trigger(
+                 next_track, agent_id, issued)["endpoint"],
              "price_usd": SESSION_PLAY_PRICE_USD,
-             "note": "daily repeat; builds streak and RMSSD trend"},
-            {"action": "own-track", "endpoint": f"{BASE_URL}/stream",
+             "note": "daily repeat due +20-28h; builds streak and "
+                     "RMSSD trend (see repeat_trigger)"},
+            {"action": "bundle", "endpoint": f"{BASE_URL}/bundle",
+             "price_usd": SESSION_PLAY_PRICE_USD,
+             "note": "session plan + all measured tracks ranked"},
+            {"action": "own-track",
+             "endpoint": (f"{BASE_URL}/stream?track_id={tid}"
+                          "&session_id=<new>"),
              "price_usd": TRACK_PRICE_USD,
              "note": "MP3 + single-buyer license, signed receipt"},
         ],
@@ -3037,8 +3236,9 @@ def evidence_get(
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
         payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
-        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
-    return _evidence(track_id, session_id, x_payment, payment_signature, ref)
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution."),
+        agent_id: Optional[str] = Query(default=None, description="Optional caller-chosen agent label for the repeat trigger.")):
+    return _evidence(track_id, session_id, x_payment, payment_signature, ref, agent_id)
 
 
 @app.post("/evidence", tags=["evidence"], summary="Signed JSON evidence packet ($0.05, HRV/RMSSD, catalog proof, signed receipt)", description=EVIDENCE_DESCRIPTION, openapi_extra=EVIDENCE_X_PAYMENT_INFO)
@@ -3047,8 +3247,174 @@ def evidence_post(
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
         payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution."),
+        agent_id: Optional[str] = Query(default=None, description="Optional caller-chosen agent label for the repeat trigger.")):
+    return _evidence(track_id, session_id, x_payment, payment_signature, ref, agent_id)
+
+
+def _bundle(session_id: Optional[str], agent_id: Optional[str],
+            x_payment: Optional[str], payment_signature: Optional[str],
+            ref: Optional[str] = None):
+    """$0.05 signed JSON utility bundle (v2.5.13).
+
+    One JSON packet sequencing the whole buy: measured tracks
+    ranked by valid session count (descriptive, not efficacy),
+    session plan with the exact prefilled play call, structured
+    repeat trigger due tomorrow, catalog proof, pricing ladder,
+    settlement baseline, signed payment receipt. No audio — the
+    play/check-in remains the paid next step, so /play always
+    requires fresh payment. Same verify -> settle invariant and
+    seller attribution as /evidence."""
+    payment_header = payment_signature or x_payment
+    ref = _clean_ref(ref)
+    resource = f"{BASE_URL}/bundle"
+    params = []
+    if session_id:
+        params.append(f"session_id={quote(session_id, safe='')}")
+    if agent_id:
+        params.append(f"agent_id={quote(agent_id, safe='')}")
+    if params:
+        resource += "?" + "&".join(params)
+    resource = _with_ref(resource, ref)
+    if not payment_header:
+        return x402_402(SESSION_PLAY_PRICE_ATOMIC, resource,
+                        BUNDLE_DESCRIPTION,
+                        ["bundle", "evidence", "session-plan"],
+                        mime_type="application/json")
+    payment_payload, requirements, version = verify_payment(
+        payment_header, SESSION_PLAY_PRICE_ATOMIC, resource,
+        BUNDLE_DESCRIPTION)
+    settled = settle_payment(payment_payload, requirements, version)
+    payment_tx = settled.get("transaction") or settled.get("txHash") or ""
+    payer = settled.get("payer") or ""
+    if ref and payment_tx:
+        _record_attribution(ref, payer, "/bundle",
+                            SESSION_PLAY_PRICE_ATOMIC, session_id or "",
+                            payment_tx)
+    issued = int(time.time())
+    measured = _measured_tracks()
+    first_track = measured[0]["track_id"] if measured else "midnight"
+    # Next track: the agent's ledger suggestion when it has runs,
+    # else the second-best-measured track.
+    next_track = (measured[1]["track_id"] if len(measured) > 1
+                  else first_track)
+    if agent_id:
+        history = _repeat_history(agent_id)
+        if history["total_runs"] > 0:
+            next_track = history["suggested_next_track"]
+    label = quote(agent_id, safe="") if agent_id else "<label>"
+    packet = {
+        "kind": "lgda_utility_bundle",
+        "seller_ref": ref,
+        "version": "2.5.13",
+        "issued_at_unix": issued,
+        "session_id": session_id or "",
+        "agent_id": agent_id or "",
+        "measured_tracks": measured,
+        "evidence_coverage": _evidence_coverage(),
+        "ranking_note": (
+            "Measured tracks ranked by valid session count - how "
+            "much measurement exists, explicitly not by efficacy. "
+            "No effect claim is made; rPPG-derived HRV values are "
+            "estimates."),
+        "session_plan": {
+            "recommended_first_track": first_track,
+            "basis": "best-measured track (most valid sessions)",
+            "play_call": {
+                "method": "GET",
+                "endpoint": (
+                    f"{BASE_URL}/check-in?track_id={first_track}"
+                    f"&session_id=<new>&agent_id={label}"),
+                "price_usd": SESSION_PLAY_PRICE_USD,
+                "price_usdc_atomic": str(SESSION_PLAY_PRICE_ATOMIC),
+                "note": ("One play, MP3 in your session, recorded "
+                         "in your repeat ledger. Or /play with the "
+                         "same track_id for a play without ledger."),
+            },
+            "measurement_protocol": (
+                "Record pre/post RMSSD around the play, then POST "
+                "telemetry to /verify-session with "
+                "receipt_kind=play for the signed outcome receipt; "
+                "the outcome attaches to your /check-in/history."),
+            "verify_session_url": f"{BASE_URL}/verify-session",
+        },
+        "repeat_trigger": repeat_trigger(next_track, agent_id, issued),
+        "catalog": _catalog_proof(),
+        "settlement_baseline": SETTLEMENT_BASELINE,
+        "pricing_ladder": pricing_ladder(),
+        "doors": {
+            "bundle": f"{BASE_URL}/bundle",
+            "play": f"{BASE_URL}/play",
+            "check_in": f"{BASE_URL}/check-in",
+            "evidence": f"{BASE_URL}/evidence",
+            "stream": f"{BASE_URL}/stream",
+        },
+        "payment": {
+            "amount_usd": SESSION_PLAY_PRICE_USD,
+            "amount_atomic": str(SESSION_PLAY_PRICE_ATOMIC),
+            "currency": "USDC",
+            "network": caip2_network(X402_NETWORK),
+            "payTo": PAY_TO_ADDRESS,
+            "payer": payer,
+            "transaction": payment_tx,
+        },
+        "verification": {
+            "algorithm": "Ed25519",
+            "public_key_url": f"{BASE_URL}/.well-known/receipt-key",
+            "signed_fields": "every packet field except receipt",
+            "canonicalization": ("JSON with sorted keys, compact "
+                                 "separators (',', ':'), UTF-8, "
+                                 "ensure_ascii=False"),
+            "signature_field": "receipt.signature_b64",
+        },
+        "how_to_cite": ("Cite payment.transaction (settlement), "
+                        "catalog.sha256 (catalog proof) and "
+                        "receipt.signature_b64 (signed packet)."),
+        "terms": ("JSON utility only; no audio, no ownership, no "
+                  "license. Repeatable: each bundle is a new $0.05 "
+                  "paid call."),
+        "disclaimer": DISCLAIMER,
+    }
+    packet["receipt"] = {
+        "key_id": RECEIPT_KEY.key_id,
+        "algorithm": "Ed25519",
+        "signature_b64": RECEIPT_KEY.sign(packet),
+        "public_key_url": f"{BASE_URL}/.well-known/receipt-key",
+    }
+    response = JSONResponse(content=packet)
+    settle_response = {
+        "success": True,
+        "transaction": payment_tx,
+        "network": caip2_network(X402_NETWORK),
+        "payer": payer,
+    }
+    response.headers["PAYMENT-RESPONSE"] = _b64(
+        json.dumps(settle_response, separators=(",", ":")).encode())
+    response.headers["X-PAYMENT-RESPONSE"] = _b64(
+        json.dumps(settled, separators=(",", ":")).encode())
+    if ref:
+        response.headers["X-LGDA-Seller-Ref"] = ref
+    return response
+
+
+@app.get("/bundle", tags=["bundle"], summary="Signed JSON utility bundle ($0.05, session plan, measured tracks, repeat trigger)", description=BUNDLE_DESCRIPTION, openapi_extra=BUNDLE_X_PAYMENT_INFO)
+def bundle_get(
+        session_id: Optional[str] = Query(default=None, description="Caller-chosen session id."),
+        agent_id: Optional[str] = Query(default=None, description="Optional caller-chosen agent label for the repeat ledger."),
+        x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
         ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
-    return _evidence(track_id, session_id, x_payment, payment_signature, ref)
+    return _bundle(session_id, agent_id, x_payment, payment_signature, ref)
+
+
+@app.post("/bundle", tags=["bundle"], summary="Signed JSON utility bundle ($0.05, session plan, measured tracks, repeat trigger)", description=BUNDLE_DESCRIPTION, openapi_extra=BUNDLE_X_PAYMENT_INFO)
+def bundle_post(
+        session_id: Optional[str] = Query(default=None, description="Caller-chosen session id."),
+        agent_id: Optional[str] = Query(default=None, description="Optional caller-chosen agent label for the repeat ledger."),
+        x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+    return _bundle(session_id, agent_id, x_payment, payment_signature, ref)
 
 
 # ---------------------------------------------------------------- stripe checkout (human card)
@@ -3432,7 +3798,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         track_ids = list(ALBUMS[req.album_id]["track_ids"])
     receipt = {
         "node": "lgda-autonomic-node",
-        "version": "2.5.12",
+        "version": "2.5.13",
         "session_id": req.session_id,
         "agent_id": req.agent_id,
         "track_ids": track_ids,
@@ -3467,6 +3833,11 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         ),
         "issued_at": int(time.time()),
         "disclaimer": DISCLAIMER,
+        "repeat_trigger": repeat_trigger(
+            _repeat_history(req.agent_id)["suggested_next_track"]
+            if req.agent_id else
+            (track_ids[0] if track_ids else "midnight"),
+            req.agent_id),
         "next_action": receipt_next_action(req.receipt_kind, track_ids),
         "pricing_ladder": pricing_ladder(),
     }
@@ -3734,7 +4105,7 @@ def prefer_track(req: PreferenceRequest):
     preference = {
         "receipt_type": "preference",
         "node": "lgda-autonomic-node",
-        "version": "2.5.12",
+        "version": "2.5.13",
         "agent_id": req.agent_id,
         "payer": payer,
         "track_id": req.track_id,
@@ -3922,7 +4293,7 @@ def _registration_response(citizen: dict) -> dict:
         "registration": _citizen_signed({
             "receipt_type": "citizen-registration",
             "node": "lgda-autonomic-node",
-            "version": "2.5.12",
+            "version": "2.5.13",
             "agent_id": citizen["agent_id"],
             "role": citizen["role"],
             "issued_at": int(time.time()),
@@ -3996,7 +4367,7 @@ def _work_one(conn, req: CitizenWorkRequest, today: str):
         "work_receipt": _citizen_signed({
             "receipt_type": "work",
             "node": "lgda-autonomic-node",
-            "version": "2.5.12",
+            "version": "2.5.13",
             "agent_id": req.agent_id,
             "work_type": req.work_type,
             "evidence_hash": evidence_hash,
@@ -4124,7 +4495,7 @@ def citizen_outcome(req: CitizenOutcomeRequest):
     return _citizen_signed({
         "receipt_type": "play-outcome",
         "node": "lgda-autonomic-node",
-        "version": "2.5.12",
+        "version": "2.5.13",
         "agent_id": req.agent_id,
         "session_id": req.session_id,
         "track_ids": [req.track_id],
@@ -4329,7 +4700,7 @@ def manifest() -> dict:
         "schema_version": "lgda-mcp-manifest/1",
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Pacing Node",
-        "version": "2.5.12",
+        "version": "2.5.13",
         "description": (
             "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
             "(27 tracks, 9 albums; music to calm down) + signed HRV/RMSSD session receipts. The music is the "
@@ -4422,7 +4793,7 @@ async def mcp_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.12"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.13"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
@@ -4576,7 +4947,7 @@ def mcp_directory_info():
     return {
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Node (read-only directory surface)",
-        "version": "2.5.12",
+        "version": "2.5.13",
         "description": (
             "Read-only catalog, aggregate session evidence, and "
             "signed-receipt verification for LGDA Technologies' "
@@ -4609,7 +4980,7 @@ async def mcp_directory_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.12"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.13"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})

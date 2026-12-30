@@ -90,15 +90,17 @@ def test_evidence_description_canonical_everywhere():
     man = client.get("/.well-known/x402.json").json()
     ev = [r for r in man["resources"] if r["resource"].endswith("/evidence")]
     assert ev and ev[0]["description"] == m.EVIDENCE_DESCRIPTION
-    assert man["resources"][0]["resource"].endswith("/evidence")
-    assert man["pricing_ladder"][0]["id"] == "evidence-packet"
+    assert man["resources"][0]["resource"].endswith("/bundle")
+    assert man["resources"][1]["resource"].endswith("/evidence")
+    assert man["pricing_ladder"][0]["id"] == "utility-bundle"
+    assert man["pricing_ladder"][1]["id"] == "evidence-packet"
     card = client.get("/.well-known/agent-card.json").json()
     skill = [x for x in card["skills"] if x["id"] == "evidence-packet"][0]
     assert skill["description"] == m.EVIDENCE_DESCRIPTION
     cat = client.get("/catalog").json()
     assert cat["evidence_packet_price_usd"] == 0.05
     assert cat["doors"]["evidence"].endswith("/evidence")
-    assert cat["pricing_ladder"][0]["id"] == "evidence-packet"
+    assert cat["pricing_ladder"][0]["id"] == "utility-bundle"
     cov = m._evidence_coverage()
     assert cov["tracks_total"] == 27
     assert cov["tracks_with_valid_sessions"] == 6

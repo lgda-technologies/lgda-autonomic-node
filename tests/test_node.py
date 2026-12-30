@@ -72,7 +72,7 @@ def test_manifest_tools_exist():
     m = r.json()
     assert m["schema_version"] == "lgda-mcp-manifest/1"
     assert m["name"] == "lgda-autonomic-node"
-    assert m["version"] == "2.5.12"
+    assert m["version"] == "2.5.13"
     names = {t["name"] for t in m["tools"]}
     assert names == {
         "list_catalog",
@@ -145,7 +145,7 @@ def test_healthz():
     r = client.get("/healthz")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
-    assert r.json()["version"] == "2.5.12"
+    assert r.json()["version"] == "2.5.13"
     assert r.json()["x402_versions"] == [1, 2]
     assert r.json()["tracks"] == 27
     assert r.json()["audio_files_loaded"] == 0  # test audio dir is empty
@@ -689,7 +689,7 @@ def test_well_known_x402_manifest():
         # Canonicalized 2026-12-30: 27 track + 9 album + 2 canonical
         # $0.05 doors (/play, /check-in). Was 147 with 111 duplicate
         # $0.05 per-track/alias resources.
-        assert len(m["resources"]) == 39, path
+        assert len(m["resources"]) == 40, path
         track = next(x for x in m["resources"] if "track_id=midnight" in x["resource"] and "/stream?" in x["resource"])
         assert track["accepts"][0]["amount"] == "5990000"
         assert track["inputSchema"]["required"] == ["track_id", "session_id"]
@@ -697,7 +697,7 @@ def test_well_known_x402_manifest():
         album = next(x for x in m["resources"] if "album_id=porter-ave" in x["resource"])
         assert album["accepts"][0]["amount"] == "14990000"
         assert "track_id=" in album["resource"]  # album pays on a track URL
-        assert len(m["endpoints"]) == 5  # /stream x2, /play, /check-in, /evidence
+        assert len(m["endpoints"]) == 6  # /stream x2, /bundle, /play, /check-in, /evidence
         assert {e["price_usd"] for e in m["endpoints"]} == {5.99, 14.99, 0.05}
         for endpoint in m["endpoints"]:
             assert "music to calm down" in endpoint["description"], path
@@ -748,7 +748,7 @@ def test_server_card_and_ai_catalog():
     assert card["$schema"] == "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
     assert card["name"] == "io.github.lgda-technologies/lgda-autonomic-node"
     assert card["name"].count("/") == 1
-    assert card["version"] == "2.5.12"
+    assert card["version"] == "2.5.13"
     assert len(card["description"]) <= 100
     assert card["remotes"][0]["type"] == "streamable-http"
     assert card["remotes"][0]["url"] == "https://lgda-music.fly.dev/mcp"
@@ -805,7 +805,7 @@ def test_openapi_x_guidance_and_x_payment_info():
     spec = client.get("/openapi.json").json()
     assert "x-guidance" in spec["info"]
     assert "402" in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.12"
+    assert spec["info"]["version"] == "2.5.13"
     for method in ["get", "post"]:
         op = spec["paths"]["/stream"][method]
         pay = op["x-payment-info"]
@@ -1043,7 +1043,7 @@ def test_play_sweeper_wording_v251():
     spec = client.get("/openapi.json").json()
     assert sw.lower() in spec["info"]["description"].lower()
     assert sw.lower() in spec["info"]["x-guidance"].lower()
-    assert spec["info"]["version"] == "2.5.12"
+    assert spec["info"]["version"] == "2.5.13"
 
 
 def test_natural_phrases_in_play_and_checkin_402s_v255():
@@ -1091,15 +1091,20 @@ def test_well_known_x402_manifest_includes_session_plays():
         m = client.get(path).json()
         plays = [x for x in m["resources"]
                  if x["accepts"][0]["amount"] == "50000"]
-        assert len(plays) == 3, path  # /play, /check-in, /evidence
+        assert len(plays) == 4, path  # /bundle, /play, /check-in, /evidence
         assert {x["resource"].rsplit("/", 1)[-1] for x in plays} == {
-            "play", "check-in", "evidence"}, path
+            "bundle", "play", "check-in", "evidence"}, path
         for alias in ["/calm/play", "/focus/play", "/hrv/play",
                       "/rmssd/play", "/calm-down/play", "/wellness/play"]:
             assert alias not in json.dumps(m), (path, alias)
         assert [e["path"] for e in m["endpoints"]] == [
-            "/evidence", "/play", "/check-in", "/stream", "/stream"], path  # $0.05-first 2026-12-30
+            "/bundle", "/evidence", "/play", "/check-in",
+            "/stream", "/stream"], path  # $0.05-first 2026-12-30
         for p in plays:
+            if p["resource"].endswith("/bundle"):
+                assert p["inputSchema"]["required"] == [], path
+                assert p["outputSchema"]["contentMediaType"] == "application/json", path
+                continue
             assert len(p["inputSchema"]["properties"]["track_id"]["enum"]) == 27
             assert p["accepts"][0]["amount"] == "50000", path
             assert "no ownership" in p["description"], path
@@ -1208,7 +1213,7 @@ def test_play_repeatable_wording_v252():
     spec = client.get("/openapi.json").json()
     assert REPEAT_SENTENCE in spec["info"]["description"]
     assert REPEAT_SENTENCE in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.12"
+    assert spec["info"]["version"] == "2.5.13"
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tool = next(t for t in r.json()["result"]["tools"] if t["name"] == "play_track_session")
     assert REPEAT_SENTENCE in tool["description"]
@@ -1540,14 +1545,15 @@ def test_pricing_ladder_well_known_and_manifest():
     assert r.status_code == 200
     ladder = r.json()["pricing_ladder"]
     assert [t["id"] for t in ladder] == [
-        "evidence-packet", "session-play", "daily-check-in",
-        "track-ownership", "album-ownership"]
-    assert [t["price_usd"] for t in ladder] == [0.05, 0.05, 0.05, 5.99, 14.99]
+        "utility-bundle", "evidence-packet", "session-play",
+        "daily-check-in", "track-ownership", "album-ownership"]
+    assert [t["price_usd"] for t in ladder] == [0.05, 0.05, 0.05, 0.05, 5.99, 14.99]
     assert [t["price_usdc_atomic"] for t in ladder] == [
-        "50000", "50000", "50000", "5990000", "14990000"]
-    assert ladder[0]["endpoint"].endswith("/evidence")
-    assert ladder[1]["endpoint"].endswith("/play")
-    assert ladder[2]["endpoint"].endswith("/check-in")
+        "50000", "50000", "50000", "50000", "5990000", "14990000"]
+    assert ladder[0]["endpoint"].endswith("/bundle")
+    assert ladder[1]["endpoint"].endswith("/evidence")
+    assert ladder[2]["endpoint"].endswith("/play")
+    assert ladder[3]["endpoint"].endswith("/check-in")
     assert ladder[-1]["next_tier"] is None
     m = client.get("/.well-known/x402.json").json()
     assert m["pricing_ladder"] == ladder

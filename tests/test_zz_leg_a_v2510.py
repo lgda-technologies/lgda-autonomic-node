@@ -1,4 +1,4 @@
-"""v2.5.12 leg A (2026-12-30): $0.05-first manifest + baseUrl,
+"""v2.5.13 leg A (2026-12-30): $0.05-first manifest + baseUrl,
 /llms.txt, agents-only agent-card, receipt repeat trigger.
 No price/payTo/payment change."""
 from fastapi.testclient import TestClient
@@ -12,17 +12,17 @@ def test_manifest_005_first_with_base_url():
     man = client.get("/.well-known/x402.json").json()
     assert man["baseUrl"] == m.BASE_URL
     assert man["payTo"] == "0x8da12fca05e38aeda66f112fcf2ef6036c7bd666"
-    first3 = [r["resource"].rsplit("/", 1)[-1] for r in man["resources"][:3]]
-    assert first3 == ["evidence", "play", "check-in"]
+    first3 = [r["resource"].rsplit("/", 1)[-1] for r in man["resources"][:4]]
+    assert first3 == ["bundle", "evidence", "play", "check-in"]
     amounts = [r["accepts"][0]["amount"] for r in man["resources"]]
-    assert amounts[:3] == ["50000"] * 3
-    assert set(amounts[3:]) == {"5990000", "14990000"}
+    assert amounts[:4] == ["50000"] * 4
+    assert set(amounts[4:]) == {"5990000", "14990000"}
     assert [e["path"] for e in man["endpoints"]] == [
-        "/evidence", "/play", "/check-in", "/stream", "/stream"]
+        "/bundle", "/evidence", "/play", "/check-in", "/stream", "/stream"]
     assert len(man["description"]) < 500
     assert man["description"].index("$0.05") < man["description"].index("$5.99")
     assert all(len(r["description"]) < 500 for r in man["resources"])
-    assert [t["name"] for t in man["tools"][:3]] == ["evidence", "play", "check-in"]
+    assert [t["name"] for t in man["tools"][:4]] == ["bundle", "evidence", "play", "check-in"]
     assert all(t["paid"] and t["currency"] == "USDC" for t in man["tools"])
     assert man["tools"][0]["price"] == "0.05"
     assert man["tools"][0]["amount"] == "50000"
@@ -44,11 +44,11 @@ def test_llms_txt():
 
 def test_agent_card_agents_only():
     card = client.get("/.well-known/agent-card.json").json()
-    assert card["version"] == "2.5.12"
+    assert card["version"] == "2.5.13"
     assert card["protocolVersion"] == "0.3.0"
     assert card["tags"]
     ids = [sk["id"] for sk in card["skills"]]
-    assert ids[:3] == ["evidence-packet", "state-session", "daily-check-in"]
+    assert ids[:4] == ["utility-bundle", "evidence-packet", "state-session", "daily-check-in"]
     assert "pilot-scope" not in ids and "cohort-proof" not in ids
     blob = str(card).lower()
     assert "b2b" not in blob and "pilot" not in blob
