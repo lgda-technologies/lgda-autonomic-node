@@ -2425,6 +2425,50 @@ EVIDENCE_X_PAYMENT_INFO = {
     }
 }
 
+# Settlement baseline at packet design (2026-12-30), verified that day
+# by scripts/check_first_sale.py: NO SALE, balance 0.30 USDC ==
+# baseline, x402scan 6 transactions / 300000 atomic / 3 unique buyers
+# (all verifier/test). Dated, not a live claim: a buyer verifies the
+# current figure on-chain / x402scan; this packet's own settlement is
+# in payment.transaction.
+SETTLEMENT_BASELINE = {
+    "as_of": "2026-12-30",
+    "amount_usdc": "0.30",
+    "amount_atomic": "300000",
+    "transactions": 6,
+    "unique_buyers": 3,
+    "note": ("Baseline at 2026-12-30 (verifier/test settlements); "
+             "not a live balance. Verify current settlement on-chain "
+             "for payTo or via x402scan; this call's settlement is "
+             "payment.transaction."),
+}
+
+
+def _catalog_proof() -> dict:
+    """Deterministic catalog proof: counts, ids, sha256 over the
+    canonical (sorted-key, compact) JSON of track/album identity."""
+    identity = {
+        "tracks": [{"track_id": t["track_id"], "title": t["title"],
+                    "album_id": t["album_id"]}
+                   for t in CATALOG["tracks"]],
+        "albums": [{"album_id": a["album_id"], "title": a["title"],
+                    "track_ids": a["track_ids"]}
+                   for a in CATALOG["albums"]],
+    }
+    canonical = json.dumps(identity, sort_keys=True,
+                           separators=(",", ":")).encode()
+    return {
+        "tracks": len(CATALOG["tracks"]),
+        "albums": len(CATALOG["albums"]),
+        "track_ids": [t["track_id"] for t in CATALOG["tracks"]],
+        "album_ids": [a["album_id"] for a in CATALOG["albums"]],
+        "catalog_url": f"{BASE_URL}/catalog",
+        "sha256": hashlib.sha256(canonical).hexdigest(),
+        "hash_input": ("canonical JSON (sorted keys, compact) of "
+                       "{tracks:[{track_id,title,album_id}],"
+                       "albums:[{album_id,title,track_ids}]}"),
+    }
+
 
 def _evidence(track_id: Optional[str], session_id: Optional[str],
               x_payment: Optional[str], payment_signature: Optional[str]):
@@ -2467,11 +2511,8 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
             "album_id": track["album_id"],
             "evidence": track.get("evidence", {}),
         },
-        "catalog": {
-            "tracks": len(CATALOG["tracks"]),
-            "albums": len(CATALOG["albums"]),
-            "catalog_url": f"{BASE_URL}/catalog",
-        },
+        "catalog": _catalog_proof(),
+        "settlement_baseline": SETTLEMENT_BASELINE,
         "pricing_ladder": pricing_ladder(),
         "doors": {
             "play": f"{BASE_URL}/play",
