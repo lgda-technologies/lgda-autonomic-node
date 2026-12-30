@@ -1,4 +1,4 @@
-"""v2.5.11 leg A (2026-12-30): $0.05-first manifest + baseUrl,
+"""v2.5.12 leg A (2026-12-30): $0.05-first manifest + baseUrl,
 /llms.txt, agents-only agent-card, receipt repeat trigger.
 No price/payTo/payment change."""
 from fastapi.testclient import TestClient
@@ -44,7 +44,7 @@ def test_llms_txt():
 
 def test_agent_card_agents_only():
     card = client.get("/.well-known/agent-card.json").json()
-    assert card["version"] == "2.5.11"
+    assert card["version"] == "2.5.12"
     assert card["protocolVersion"] == "0.3.0"
     assert card["tags"]
     ids = [sk["id"] for sk in card["skills"]]

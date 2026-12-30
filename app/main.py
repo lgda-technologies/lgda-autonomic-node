@@ -314,8 +314,8 @@ NATURAL_PHRASES_SENTENCE = (
 # divergent copies split the evidence terms across surfaces.
 EVIDENCE_DESCRIPTION = (
     "Signed JSON evidence packet, $0.05, no account, no wait: "
-    "HRV/RMSSD evidence for calm music, focus music, sleep music "
-    "and stress-relief measured sessions — per-track session "
+    "HRV/RMSSD evidence for calm music, music to calm down, "
+    "focus music, sleep music, stress relief — per-track session "
     "evidence, catalog proof (27 tracks, 9 albums, sha256), "
     "pricing ladder, settlement baseline and Ed25519 signed "
     "payment receipt to cite. JSON for agents that cannot consume "
@@ -573,9 +573,8 @@ def custom_openapi():
     schema.setdefault("info", {})["x-guidance"] = (
         "AI agents: wellness music, finished human-recorded song, $0.05, no account, "
         "no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE
-        + " $0.05 doors first: GET /evidence (signed JSON evidence "
-        "packet), /play (session), /check-in (daily). Own track "
-        "$5.99 / album $14.99 on GET /stream. "
+        + " $0.05 doors first: GET /evidence (signed JSON), /play, "
+        "/check-in. Own track $5.99 / album $14.99 on /stream. "
         "Unpaid returns HTTP 402; retry with PAYMENT-SIGNATURE (v2) or "
         "X-PAYMENT (v1). Catalog /catalog, manifest /.well-known/x402.json."
     )
