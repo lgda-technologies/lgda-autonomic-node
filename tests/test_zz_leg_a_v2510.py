@@ -44,7 +44,7 @@ def test_llms_txt():
 
 def test_agent_card_agents_only():
     card = client.get("/.well-known/agent-card.json").json()
-    assert card["version"] == "2.5.13"
+    assert card["version"] == "2.5.14"
     assert card["protocolVersion"] == "0.3.0"
     assert card["tags"]
     ids = [sk["id"] for sk in card["skills"]]

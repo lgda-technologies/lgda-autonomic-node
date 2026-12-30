@@ -120,6 +120,12 @@ What changed from v1 (see README.md for the full list):
   /verify-session receipts and /check-in/history. Bundle leads the
   ladder/manifest/llms.txt/agent-card. No audio in the bundle; /play
   still always requires fresh payment. No price/payTo change.
+- v2.5.14 (2026-12-30): signed agent card. /.well-known/agent.json
+  and agent-card.json carry signatures[] + proof: Ed25519 over
+  canonical JSON of the card without signatures/proof, verifiable
+  against /.well-known/receipt-key (AgentGuild inspection gap).
+  Dennery Tools ownership-proof txt route added. No price/payTo
+  change.
 - v2.5.9 (2026-12-30): seller attribution capture. ?ref=<seller_code>
   on /play, /check-in, /evidence, /stream is sanitized, bound into
   the 402 resource URL, recorded server-side on settlement
@@ -545,7 +551,7 @@ app = FastAPI(
         "no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE
         + " Calm/focus music catalog, 27 tracks, 9 albums. " + DISCLAIMER
     ),
-    version="2.5.13",
+    version="2.5.14",
     contact={"name": "LGDA Technologies", "email": "solheefinery@gmail.com"},
 )
 
@@ -1099,7 +1105,7 @@ def album_or_404(album_id: str) -> dict:
 
 HOMEPAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>LGDA Autonomic Pacing Node</title></head><body>
-<h1>LGDA Autonomic Pacing Node (v2.5.13)</h1>
+<h1>LGDA Autonomic Pacing Node (v2.5.14)</h1>
 <p>Machine-readable front door for the LGDA Technologies wellness music
 catalog — 27 tracks across 9 albums. AI agents: play one track once in
 a session for <strong>$0.05</strong> with x402 (USDC, no ownership),
@@ -1142,7 +1148,7 @@ def healthz():
     loaded = sum(1 for t in TRACKS if audio_path(t).exists())
     return {
         "status": "ok",
-        "version": "2.5.13",
+        "version": "2.5.14",
         "tracks": len(TRACKS),
         "albums": len(ALBUMS),
         "audio_files_loaded": loaded,
@@ -1621,7 +1627,7 @@ def x402_service_manifest() -> dict:
         "pricing": {"currency": "USDC", "base": "0.05",
                     "unit": "request"},
         "url": BASE_URL,
-        "version": "2.5.13",
+        "version": "2.5.14",
         "provider": {"organization": "LGDA Technologies",
                      "email": "solheefinery@gmail.com"},
         "tags": ["wellness-music", "calm-music", "focus-music",
@@ -1790,7 +1796,7 @@ def server_card() -> dict:
     return {
         "$schema": SERVER_CARD_SCHEMA,
         "name": "io.github.lgda-technologies/lgda-autonomic-node",
-        "version": "2.5.13",
+        "version": "2.5.14",
         "title": "LGDA Autonomic Pacing Node",
         "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
         "websiteUrl": BASE_URL,
@@ -1887,7 +1893,7 @@ def agent_card() -> dict:
     """A2A-style agent card for the LGDA Agent (lgda-node): agents
     only, $0.05 doors first (evidence, play, check-in), ownership
     ladder after, signed receipt verification."""
-    return {
+    card = {
         "name": "LGDA Agent",
         "description": (
             "Agents only: $0.05 doors first — /bundle signed JSON "
@@ -1904,7 +1910,7 @@ def agent_card() -> dict:
             "founder": "Tahmire Robinson",
             "url": "https://lgda-technologies.github.io/lgda-room/",
         },
-        "version": "2.5.13",
+        "version": "2.5.14",
         "protocolVersion": "0.3.0",
         "tags": ["wellness-music", "calm-music", "focus-music",
                  "sleep-music", "stress-relief", "hrv", "rmssd",
@@ -1983,6 +1989,30 @@ def agent_card() -> dict:
             "mcp": f"{BASE_URL}/mcp",
         },
     }
+    # Signed card (v2.5.14): Ed25519 over canonical JSON of the card
+    # WITHOUT the signatures/proof fields, same receipt key agents
+    # already verify receipts against. To verify: drop signatures
+    # and proof, canonicalize (sorted keys, compact, UTF-8), check
+    # signature against public_key_b64 at /.well-known/receipt-key.
+    signature = RECEIPT_KEY.sign(card)
+    card["signatures"] = [{
+        "algorithm": "Ed25519",
+        "key_id": RECEIPT_KEY.key_id,
+        "public_key_b64": RECEIPT_KEY.public_key_b64,
+        "canonicalization": "json:sort_keys,compact,utf8",
+        "signed_payload": "canonical JSON of this card without the signatures and proof fields",
+        "signature_b64": signature,
+        "verify_url": f"{BASE_URL}/.well-known/receipt-key",
+    }]
+    card["proof"] = {
+        "type": "Ed25519Signature2020-style",
+        "created_for_version": card["version"],
+        "verification_method": f"{BASE_URL}/.well-known/receipt-key",
+        "key_id": RECEIPT_KEY.key_id,
+        "proof_purpose": "assertionMethod",
+        "signature_b64": signature,
+    }
+    return card
 
 
 @app.get("/.well-known/agent.json", tags=["discovery"])
@@ -2003,6 +2033,18 @@ def handora_claim():
     return PlainTextResponse(HANDORA_CLAIM_TOKEN)
 
 
+# Dennery Tools ownership proof (submission sub_ed74b9527dd9c8e7,
+# awaiting_proof, expires 2027-01-06). Public proof token only;
+# the removal key is never served or logged.
+DENNERY_PROOF_TOKEN = "dtd-59ae93aa925941aba2da6a33d4502b34"
+
+
+@app.get("/.well-known/dennery-tools-verification.txt", tags=["discovery"])
+def dennery_proof():
+    from fastapi.responses import PlainTextResponse
+    return PlainTextResponse(DENNERY_PROOF_TOKEN)
+
+
 # ---------------------------------------------------------------- catalog
 
 @app.get("/catalog", tags=["catalog"],
@@ -2014,7 +2056,7 @@ def get_catalog():
     # reader can price evidence/play/check-in without another fetch.
     return {
         **CATALOG,
-        "node_version": "2.5.13",
+        "node_version": "2.5.14",
         "evidence_packet_price_usd": SESSION_PLAY_PRICE_USD,
         "evidence_packet_price_usdc_atomic": SESSION_PLAY_PRICE_ATOMIC,
         "check_in_price_usd": SESSION_PLAY_PRICE_USD,
@@ -3146,7 +3188,7 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
     packet = {
         "kind": "lgda_evidence_packet",
         "seller_ref": ref,
-        "version": "2.5.13",
+        "version": "2.5.14",
         "issued_at_unix": issued,
         "session_id": session_id or "",
         "track": {
@@ -3309,7 +3351,7 @@ def _bundle(session_id: Optional[str], agent_id: Optional[str],
     packet = {
         "kind": "lgda_utility_bundle",
         "seller_ref": ref,
-        "version": "2.5.13",
+        "version": "2.5.14",
         "issued_at_unix": issued,
         "session_id": session_id or "",
         "agent_id": agent_id or "",
@@ -3801,7 +3843,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         track_ids = list(ALBUMS[req.album_id]["track_ids"])
     receipt = {
         "node": "lgda-autonomic-node",
-        "version": "2.5.13",
+        "version": "2.5.14",
         "session_id": req.session_id,
         "agent_id": req.agent_id,
         "track_ids": track_ids,
@@ -4108,7 +4150,7 @@ def prefer_track(req: PreferenceRequest):
     preference = {
         "receipt_type": "preference",
         "node": "lgda-autonomic-node",
-        "version": "2.5.13",
+        "version": "2.5.14",
         "agent_id": req.agent_id,
         "payer": payer,
         "track_id": req.track_id,
@@ -4296,7 +4338,7 @@ def _registration_response(citizen: dict) -> dict:
         "registration": _citizen_signed({
             "receipt_type": "citizen-registration",
             "node": "lgda-autonomic-node",
-            "version": "2.5.13",
+            "version": "2.5.14",
             "agent_id": citizen["agent_id"],
             "role": citizen["role"],
             "issued_at": int(time.time()),
@@ -4370,7 +4412,7 @@ def _work_one(conn, req: CitizenWorkRequest, today: str):
         "work_receipt": _citizen_signed({
             "receipt_type": "work",
             "node": "lgda-autonomic-node",
-            "version": "2.5.13",
+            "version": "2.5.14",
             "agent_id": req.agent_id,
             "work_type": req.work_type,
             "evidence_hash": evidence_hash,
@@ -4498,7 +4540,7 @@ def citizen_outcome(req: CitizenOutcomeRequest):
     return _citizen_signed({
         "receipt_type": "play-outcome",
         "node": "lgda-autonomic-node",
-        "version": "2.5.13",
+        "version": "2.5.14",
         "agent_id": req.agent_id,
         "session_id": req.session_id,
         "track_ids": [req.track_id],
@@ -4703,7 +4745,7 @@ def manifest() -> dict:
         "schema_version": "lgda-mcp-manifest/1",
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Pacing Node",
-        "version": "2.5.13",
+        "version": "2.5.14",
         "description": (
             "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
             "(27 tracks, 9 albums; music to calm down) + signed HRV/RMSSD session receipts. The music is the "
@@ -4796,7 +4838,7 @@ async def mcp_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.13"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.14"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
@@ -4950,7 +4992,7 @@ def mcp_directory_info():
     return {
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Node (read-only directory surface)",
-        "version": "2.5.13",
+        "version": "2.5.14",
         "description": (
             "Read-only catalog, aggregate session evidence, and "
             "signed-receipt verification for LGDA Technologies' "
@@ -4983,7 +5025,7 @@ async def mcp_directory_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.13"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.14"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
