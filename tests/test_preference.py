@@ -68,10 +68,11 @@ def _prefer(agent_id="agent-7f3a", track_id="midnight", session_id="sess-001",
 
 def _clear_ledgers():
     for f in (main_module.SETTLED_PLAYS_FILE, main_module.PREFERENCE_LEDGER_FILE):
-        try:
-            f.unlink()
-        except FileNotFoundError:
-            pass
+        for suffix in (".json", ".sqlite3", ".sqlite3-wal", ".sqlite3-shm"):
+            try:
+                f.with_suffix(suffix).unlink()
+            except FileNotFoundError:
+                pass
 
 
 # Fresh ledgers for every test (module-level files, not fixtures on

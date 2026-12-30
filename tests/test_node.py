@@ -72,7 +72,7 @@ def test_manifest_tools_exist():
     m = r.json()
     assert m["schema_version"] == "lgda-mcp-manifest/1"
     assert m["name"] == "lgda-autonomic-node"
-    assert m["version"] == "2.5.7"
+    assert m["version"] == "2.5.8"
     names = {t["name"] for t in m["tools"]}
     assert names == {
         "list_catalog",
@@ -145,7 +145,7 @@ def test_healthz():
     r = client.get("/healthz")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
-    assert r.json()["version"] == "2.5.7"
+    assert r.json()["version"] == "2.5.8"
     assert r.json()["x402_versions"] == [1, 2]
     assert r.json()["tracks"] == 27
     assert r.json()["audio_files_loaded"] == 0  # test audio dir is empty
@@ -748,7 +748,7 @@ def test_server_card_and_ai_catalog():
     assert card["$schema"] == "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
     assert card["name"] == "io.github.lgda-technologies/lgda-autonomic-node"
     assert card["name"].count("/") == 1
-    assert card["version"] == "2.5.7"
+    assert card["version"] == "2.5.8"
     assert len(card["description"]) <= 100
     assert card["remotes"][0]["type"] == "streamable-http"
     assert card["remotes"][0]["url"] == "https://lgda-music.fly.dev/mcp"
@@ -805,7 +805,7 @@ def test_openapi_x_guidance_and_x_payment_info():
     spec = client.get("/openapi.json").json()
     assert "x-guidance" in spec["info"]
     assert "402" in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.7"
+    assert spec["info"]["version"] == "2.5.8"
     for method in ["get", "post"]:
         op = spec["paths"]["/stream"][method]
         pay = op["x-payment-info"]
@@ -1043,7 +1043,7 @@ def test_play_sweeper_wording_v251():
     spec = client.get("/openapi.json").json()
     assert sw.lower() in spec["info"]["description"].lower()
     assert sw.lower() in spec["info"]["x-guidance"].lower()
-    assert spec["info"]["version"] == "2.5.7"
+    assert spec["info"]["version"] == "2.5.8"
 
 
 def test_natural_phrases_in_play_and_checkin_402s_v255():
@@ -1208,7 +1208,7 @@ def test_play_repeatable_wording_v252():
     spec = client.get("/openapi.json").json()
     assert REPEAT_SENTENCE in spec["info"]["description"]
     assert REPEAT_SENTENCE in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.7"
+    assert spec["info"]["version"] == "2.5.8"
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tool = next(t for t in r.json()["result"]["tools"] if t["name"] == "play_track_session")
     assert REPEAT_SENTENCE in tool["description"]
@@ -1380,13 +1380,16 @@ def test_check_in_history_v253_hints_with_runs(monkeypatch):
         assert h["streak_days"] == 1  # both runs today
 
         def _backdate(offsets):
-            data = main_module._repeat_ledger_load()
-            mine = [r for r in data["runs"] if r.get("agent_id") == agent]
+            conn = main_module._repeat_db()
+            mine = conn.execute(
+                "SELECT id FROM runs WHERE agent_id=? ORDER BY id",
+                (agent,)).fetchall()
             assert len(mine) == 2
             now = int(time.time())
-            for run, off in zip(mine, offsets):
-                run["settled_at"] = now + off
-            main_module._repeat_ledger_save(data)
+            for row, off in zip(mine, offsets):
+                conn.execute("UPDATE runs SET settled_at=? WHERE id=?",
+                             (now + off, row["id"]))
+            conn.close()
 
         # Runs on the last two days: streak 2, both still in window.
         _backdate([-2 * 86400, -1 * 86400])
@@ -1413,18 +1416,16 @@ def test_check_in_history_v253_suggested_track_after_all_played():
     repeats the least recently played track (the oldest run)."""
     import time
     agent = "agent-hints-all"
-    data = main_module._repeat_ledger_load()
+    conn = main_module._repeat_db()
     now = int(time.time())
     for i, track in enumerate(CATALOG["tracks"]):
-        data["runs"].append({
-            "agent_id": agent, "payer": "0xbuyer",
-            "track_id": track["track_id"], "session_id": f"ci-all-{i}",
-            "payment_tx": f"0xfake-tx-all-{i}", "run_number": i + 1,
-            "price_usdc": "0.05", "settled_at": now,
-            "pre_rmssd_ms": None, "post_rmssd_ms": None,
-            "rmssd_delta_ms": None,
-        })
-    main_module._repeat_ledger_save(data)
+        conn.execute(
+            "INSERT OR IGNORE INTO runs (agent_id,payer,track_id,"
+            "session_id,payment_tx,run_number,price_usdc,settled_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (agent, "0xbuyer", track["track_id"], f"ci-all-{i}",
+             f"0xfake-tx-all-{i}", i + 1, "0.05", now))
+    conn.close()
     h = client.get("/check-in/history", params={"agent_id": agent}).json()
     assert h["total_runs"] == 27
     assert h["suggested_next_track"] == CATALOG["tracks"][0]["track_id"]

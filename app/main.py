@@ -99,6 +99,20 @@ What changed from v1 (see README.md for the full list):
   /.well-known/pricing.json). No price, payment, settlement,
   catalog or handler change. Version strings stay 2.5.6 until the
   deploy that ships this.
+- v2.5.8 (2026-12-30): platform directory package. Read-only
+  /mcp-directory (catalog, aggregate evidence, receipt verify;
+  no prices, checkout or crypto steering), /privacy, /terms,
+  /support, /logo.png, OpenAI domain-challenge route. Paid
+  surface unchanged.
+- v2.5.8 (2026-12-30): bottleneck fix. Citizen, repeat,
+  settled-play and preference ledgers move from whole-file JSON
+  rewrites (O(population) per register/work/settled play) to
+  SQLite (WAL, indexed, one transaction per call) on the same
+  /app/data volume; legacy JSON imports once on first open and is
+  left untouched as backup. Bulk POST /citizens/register/bulk and
+  /citizens/work/bulk (<=1000 items, one transaction, same caps,
+  duplicates and signed receipts per item). No price, payment,
+  settlement, catalog or receipt-shape change.
 - v2.5.7 (2026-12-30): clean payable surface bundle. Root page
   leads with the $0.05 doors before ownership prices;
   /.well-known/x402-service.json service manifest; every OpenAPI
@@ -142,6 +156,7 @@ import base64
 import hashlib
 import json
 import os
+import sqlite3
 import threading
 import time
 import uuid
@@ -442,7 +457,7 @@ app = FastAPI(
         "no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE
         + " Calm/focus music catalog, 27 tracks, 9 albums. " + DISCLAIMER
     ),
-    version="2.5.7",
+    version="2.5.8",
     contact={"name": "LGDA Technologies", "email": "solheefinery@gmail.com"},
 )
 
@@ -955,7 +970,7 @@ def album_or_404(album_id: str) -> dict:
 
 HOMEPAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>LGDA Autonomic Pacing Node</title></head><body>
-<h1>LGDA Autonomic Pacing Node (v2.5.7)</h1>
+<h1>LGDA Autonomic Pacing Node (v2.5.8)</h1>
 <p>Machine-readable front door for the LGDA Technologies wellness music
 catalog — 27 tracks across 9 albums. AI agents: play one track once in
 a session for <strong>$0.05</strong> with x402 (USDC, no ownership), run
@@ -996,7 +1011,7 @@ def healthz():
     loaded = sum(1 for t in TRACKS if audio_path(t).exists())
     return {
         "status": "ok",
-        "version": "2.5.7",
+        "version": "2.5.8",
         "tracks": len(TRACKS),
         "albums": len(ALBUMS),
         "audio_files_loaded": loaded,
@@ -1396,7 +1411,7 @@ def x402_service_manifest() -> dict:
             "to calm down, sleep music, stress relief."
         ),
         "url": BASE_URL,
-        "version": "2.5.7",
+        "version": "2.5.8",
         "provider": {"organization": "LGDA Technologies",
                      "email": "solheefinery@gmail.com"},
         "tags": ["wellness-music", "calm-music", "focus-music",
@@ -1464,7 +1479,7 @@ def server_card() -> dict:
     return {
         "$schema": SERVER_CARD_SCHEMA,
         "name": "io.github.lgda-technologies/lgda-autonomic-node",
-        "version": "2.5.7",
+        "version": "2.5.8",
         "title": "LGDA Autonomic Pacing Node",
         "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
         "websiteUrl": BASE_URL,
@@ -1577,7 +1592,7 @@ def agent_card() -> dict:
             "founder": "Tahmire Robinson",
             "url": "https://lgda-technologies.github.io/lgda-room/",
         },
-        "version": "2.5.7",
+        "version": "2.5.8",
         "protocolVersion": "0.3.0",
         "tags": ["wellness-music", "calm-music", "focus-music",
                  "sleep-music", "stress-relief", "hrv", "rmssd",
@@ -2170,57 +2185,147 @@ for _alias_path, _alias_label in INTENT_PLAY_ALIASES:
 # one agent_id and returns only that agent's runs — there is no
 # list-all endpoint.
 
+
+# ---------------------------------------------------------------- sqlite ledgers
+#
+# v2.5.8 bottleneck fix: every ledger below used to load and rewrite
+# its whole JSON file on each call — O(population) per citizen
+# register/work and O(runs) per settled play, which cannot survive
+# 40k-222k agents/sales a day. Each ledger is now a SQLite database
+# (WAL) beside its legacy JSON file on the same volume, indexed on
+# its lookup keys, one short transaction per call. The legacy JSON
+# imports once on first open (meta flag) and is left untouched as a
+# backup. Receipt shapes, caps and semantics are unchanged.
+
+_ledger_init_lock = threading.Lock()
+_ledger_ready: set = set()
+
+
+def _ledger_db(json_path: Path, schema: str, migrate) -> sqlite3.Connection:
+    """Open (creating + migrating once per path per process) the
+    SQLite ledger that sits beside `json_path`."""
+    db_path = json_path.with_suffix(".sqlite3")
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    if not db_path.exists():
+        _ledger_ready.discard(str(db_path))
+    conn = sqlite3.connect(str(db_path), timeout=30.0,
+                           isolation_level=None)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA journal_mode=WAL")
+    conn.execute("PRAGMA synchronous=NORMAL")
+    conn.execute("PRAGMA busy_timeout=30000")
+    key = str(db_path)
+    if key not in _ledger_ready:
+        with _ledger_init_lock:
+            if key not in _ledger_ready:
+                conn.executescript(schema)
+                conn.execute(
+                    "CREATE TABLE IF NOT EXISTS _meta "
+                    "(k TEXT PRIMARY KEY, v TEXT)")
+                done = conn.execute(
+                    "SELECT v FROM _meta WHERE k='json_imported'"
+                ).fetchone()
+                if done is None:
+                    legacy = {}
+                    if json_path.exists():
+                        try:
+                            data = json.loads(json_path.read_text())
+                            if isinstance(data, dict):
+                                legacy = data
+                        except Exception:
+                            legacy = {}
+                    conn.execute("BEGIN IMMEDIATE")
+                    try:
+                        migrate(conn, legacy)
+                        conn.execute(
+                            "INSERT OR REPLACE INTO _meta VALUES "
+                            "('json_imported', ?)", (str(int(time.time())),))
+                        conn.execute("COMMIT")
+                    except Exception:
+                        conn.execute("ROLLBACK")
+                        raise
+                _ledger_ready.add(key)
+    return conn
+
+
 REPEAT_LEDGER_FILE = Path(
     os.environ.get("REPEAT_LEDGER_FILE", ROOT / "data" / "repeat_ledger.json")
 )
 _repeat_lock = threading.Lock()
 
 
-def _repeat_ledger_load() -> dict:
-    if REPEAT_LEDGER_FILE.exists():
-        try:
-            data = json.loads(REPEAT_LEDGER_FILE.read_text())
-            if isinstance(data, dict):
-                data.setdefault("runs", [])
-                return data
-        except Exception:
-            pass
-    return {"runs": []}
+_REPEAT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL,
+    payer TEXT,
+    track_id TEXT,
+    session_id TEXT,
+    payment_tx TEXT UNIQUE,
+    run_number INTEGER,
+    price_usdc TEXT,
+    settled_at INTEGER,
+    pre_rmssd_ms REAL,
+    post_rmssd_ms REAL,
+    rmssd_delta_ms REAL
+);
+CREATE INDEX IF NOT EXISTS idx_runs_agent ON runs(agent_id, id);
+CREATE INDEX IF NOT EXISTS idx_runs_session ON runs(session_id);
+"""
 
 
-def _repeat_ledger_save(data: dict) -> None:
-    REPEAT_LEDGER_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = REPEAT_LEDGER_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2))
-    tmp.replace(REPEAT_LEDGER_FILE)
+def _repeat_db() -> sqlite3.Connection:
+    def migrate(conn, legacy):
+        for r in legacy.get("runs", []):
+            conn.execute(
+                "INSERT OR IGNORE INTO runs (agent_id,payer,track_id,"
+                "session_id,payment_tx,run_number,price_usdc,settled_at,"
+                "pre_rmssd_ms,post_rmssd_ms,rmssd_delta_ms) "
+                "VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                (r.get("agent_id"), r.get("payer"), r.get("track_id"),
+                 r.get("session_id"), r.get("payment_tx"),
+                 r.get("run_number"), r.get("price_usdc", "0.05"),
+                 r.get("settled_at"), r.get("pre_rmssd_ms"),
+                 r.get("post_rmssd_ms"), r.get("rmssd_delta_ms")))
+    return _ledger_db(REPEAT_LEDGER_FILE, _REPEAT_SCHEMA, migrate)
+
+
+def _run_row(row) -> dict:
+    return {k: row[k] for k in row.keys() if k != "id"}
 
 
 def _record_repeat_run(agent_id: str, payer: str, track_id: str,
                        session_id: str, payment_tx: str) -> dict:
     """Append one settled check-in run. Idempotent on payment_tx."""
-    with _repeat_lock:
-        data = _repeat_ledger_load()
-        for run in data["runs"]:
-            if run.get("payment_tx") == payment_tx:
-                return run
-        run_number = sum(1 for r in data["runs"]
-                         if r.get("agent_id") == agent_id) + 1
+    conn = _repeat_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        existing = conn.execute(
+            "SELECT * FROM runs WHERE payment_tx=?", (payment_tx,)
+        ).fetchone()
+        if existing is not None:
+            conn.execute("COMMIT")
+            return _run_row(existing)
+        run_number = conn.execute(
+            "SELECT COUNT(*) FROM runs WHERE agent_id=?", (agent_id,)
+        ).fetchone()[0] + 1
         run = {
-            "agent_id": agent_id,
-            "payer": payer,
-            "track_id": track_id,
-            "session_id": session_id,
-            "payment_tx": payment_tx,
-            "run_number": run_number,
-            "price_usdc": "0.05",
-            "settled_at": int(time.time()),
-            "pre_rmssd_ms": None,
-            "post_rmssd_ms": None,
-            "rmssd_delta_ms": None,
+            "agent_id": agent_id, "payer": payer, "track_id": track_id,
+            "session_id": session_id, "payment_tx": payment_tx,
+            "run_number": run_number, "price_usdc": "0.05",
+            "settled_at": int(time.time()), "pre_rmssd_ms": None,
+            "post_rmssd_ms": None, "rmssd_delta_ms": None,
         }
-        data["runs"].append(run)
-        _repeat_ledger_save(data)
+        conn.execute(
+            "INSERT INTO runs (agent_id,payer,track_id,session_id,"
+            "payment_tx,run_number,price_usdc,settled_at) "
+            "VALUES (?,?,?,?,?,?,?,?)",
+            (agent_id, payer, track_id, session_id, payment_tx,
+             run_number, "0.05", run["settled_at"]))
+        conn.execute("COMMIT")
         return run
+    finally:
+        conn.close()
 
 
 def _record_repeat_outcome(session_id: str, pre_rmssd: Optional[float],
@@ -2230,23 +2335,25 @@ def _record_repeat_outcome(session_id: str, pre_rmssd: Optional[float],
     check-in run (matched on session_id, the caller's own id).
     No matching run -> no-op: /play and purchase receipts never
     create ledger entries."""
-    with _repeat_lock:
-        data = _repeat_ledger_load()
-        changed = False
-        for run in reversed(data["runs"]):
-            if run.get("session_id") == session_id:
-                run["pre_rmssd_ms"] = pre_rmssd
-                run["post_rmssd_ms"] = post_rmssd
-                run["rmssd_delta_ms"] = delta
-                changed = True
-                break
-        if changed:
-            _repeat_ledger_save(data)
+    conn = _repeat_db()
+    try:
+        conn.execute(
+            "UPDATE runs SET pre_rmssd_ms=?, post_rmssd_ms=?, "
+            "rmssd_delta_ms=? WHERE id=(SELECT MAX(id) FROM runs "
+            "WHERE session_id=?)",
+            (pre_rmssd, post_rmssd, delta, session_id))
+    finally:
+        conn.close()
 
 
 def _repeat_history(agent_id: str) -> dict:
-    runs = [r for r in _repeat_ledger_load()["runs"]
-            if r.get("agent_id") == agent_id]
+    _conn = _repeat_db()
+    try:
+        runs = [_run_row(r) for r in _conn.execute(
+            "SELECT * FROM runs WHERE agent_id=? ORDER BY id",
+            (agent_id,))]
+    finally:
+        _conn.close()
     deltas = [r["rmssd_delta_ms"] for r in runs
               if r.get("rmssd_delta_ms") is not None]
     tracks: list = []
@@ -2596,7 +2703,7 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
     payer = settled.get("payer") or ""
     packet = {
         "kind": "lgda_evidence_packet",
-        "version": "2.5.7",
+        "version": "2.5.8",
         "issued_at_unix": int(time.time()),
         "session_id": session_id or "",
         "track": {
@@ -3046,7 +3153,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         track_ids = list(ALBUMS[req.album_id]["track_ids"])
     receipt = {
         "node": "lgda-autonomic-node",
-        "version": "2.5.7",
+        "version": "2.5.8",
         "session_id": req.session_id,
         "agent_id": req.agent_id,
         "track_ids": track_ids,
@@ -3143,74 +3250,93 @@ _settled_plays_lock = threading.Lock()
 _preference_lock = threading.Lock()
 
 
-def _settled_plays_load() -> dict:
-    if SETTLED_PLAYS_FILE.exists():
-        try:
-            data = json.loads(SETTLED_PLAYS_FILE.read_text())
-            if isinstance(data, dict):
-                data.setdefault("plays", [])
-                return data
-        except Exception:
-            pass
-    return {"plays": []}
+_SETTLED_SCHEMA = """
+CREATE TABLE IF NOT EXISTS plays (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    payer TEXT, track_id TEXT, session_id TEXT,
+    payment_tx TEXT UNIQUE, settled_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_plays_tx ON plays(payment_tx);
+"""
 
 
-def _settled_plays_save(data: dict) -> None:
-    SETTLED_PLAYS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = SETTLED_PLAYS_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2))
-    tmp.replace(SETTLED_PLAYS_FILE)
+def _settled_db() -> sqlite3.Connection:
+    def migrate(conn, legacy):
+        for pl in legacy.get("plays", []):
+            conn.execute(
+                "INSERT OR IGNORE INTO plays (payer,track_id,session_id,"
+                "payment_tx,settled_at) VALUES (?,?,?,?,?)",
+                (pl.get("payer"), pl.get("track_id"), pl.get("session_id"),
+                 pl.get("payment_tx"), pl.get("settled_at")))
+    return _ledger_db(SETTLED_PLAYS_FILE, _SETTLED_SCHEMA, migrate)
 
 
 def _record_settled_play(payer: str, track_id: str, session_id: str, payment_tx: str) -> None:
     """Append one settled $0.05 play. Idempotent on payment_tx: the
     same transaction is never recorded twice."""
-    with _settled_plays_lock:
-        data = _settled_plays_load()
-        if any(p.get("payment_tx") == payment_tx for p in data["plays"]):
-            return
-        data["plays"].append({
-            "payer": payer,
-            "track_id": track_id,
-            "session_id": session_id,
-            "payment_tx": payment_tx,
-            "settled_at": int(time.time()),
-        })
-        _settled_plays_save(data)
+    conn = _settled_db()
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO plays (payer,track_id,session_id,"
+            "payment_tx,settled_at) VALUES (?,?,?,?,?)",
+            (payer, track_id, session_id, payment_tx, int(time.time())))
+    finally:
+        conn.close()
 
 
 def _find_settled_play(payment_tx: str) -> Optional[dict]:
-    for p in _settled_plays_load()["plays"]:
-        if p.get("payment_tx") == payment_tx:
-            return p
-    return None
+    conn = _settled_db()
+    try:
+        row = conn.execute(
+            "SELECT payer,track_id,session_id,payment_tx,settled_at "
+            "FROM plays WHERE payment_tx=?", (payment_tx,)).fetchone()
+        return dict(row) if row is not None else None
+    finally:
+        conn.close()
 
 
-def _preference_ledger_load() -> dict:
-    if PREFERENCE_LEDGER_FILE.exists():
-        try:
-            data = json.loads(PREFERENCE_LEDGER_FILE.read_text())
-            if isinstance(data, dict):
-                data.setdefault("preferences", [])
-                data.setdefault("attempts", {})
-                return data
-        except Exception:
-            pass
-    return {"preferences": [], "attempts": {}}
+_PREFERENCE_SCHEMA = """
+CREATE TABLE IF NOT EXISTS preferences (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    payer TEXT, track_id TEXT, payload TEXT,
+    UNIQUE(payer, track_id)
+);
+CREATE INDEX IF NOT EXISTS idx_pref_track ON preferences(track_id);
+CREATE TABLE IF NOT EXISTS attempts (
+    rate_key TEXT, day TEXT, n INTEGER,
+    PRIMARY KEY (rate_key, day)
+);
+"""
 
 
-def _preference_ledger_save(data: dict) -> None:
-    PREFERENCE_LEDGER_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = PREFERENCE_LEDGER_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2))
-    tmp.replace(PREFERENCE_LEDGER_FILE)
+def _preference_db() -> sqlite3.Connection:
+    def migrate(conn, legacy):
+        for pref in legacy.get("preferences", []):
+            conn.execute(
+                "INSERT OR IGNORE INTO preferences (payer,track_id,payload) "
+                "VALUES (?,?,?)",
+                (pref.get("payer"), pref.get("track_id"),
+                 json.dumps(pref)))
+        for rate_key, days in (legacy.get("attempts") or {}).items():
+            if isinstance(days, dict):
+                for day, n in days.items():
+                    conn.execute(
+                        "INSERT OR IGNORE INTO attempts VALUES (?,?,?)",
+                        (rate_key, day, n))
+    return _ledger_db(PREFERENCE_LEDGER_FILE, _PREFERENCE_SCHEMA, migrate)
 
 
 def _preference_counts() -> dict:
     counts = {track_id: 0 for track_id in TRACKS}
-    for pref in _preference_ledger_load()["preferences"]:
-        if pref.get("track_id") in counts:
-            counts[pref["track_id"]] += 1
+    conn = _preference_db()
+    try:
+        for row in conn.execute(
+                "SELECT track_id, COUNT(*) AS n FROM preferences "
+                "GROUP BY track_id"):
+            if row["track_id"] in counts:
+                counts[row["track_id"]] = row["n"]
+    finally:
+        conn.close()
     return counts
 
 
@@ -3227,65 +3353,71 @@ def prefer_track(req: PreferenceRequest):
     if req.track_id not in TRACKS:
         raise HTTPException(404, f"Unknown track_id: {req.track_id}")
     today = time.strftime("%Y-%m-%d", time.gmtime())
-    with _preference_lock:
-        settled = _find_settled_play(req.payment_tx)
-        # Rate-limit key is the payer when known, else the payment_tx
-        # itself (so probing with unknown transactions is throttled
-        # too). Rejected attempts count toward the cap.
-        rate_key = settled["payer"] if settled else f"tx:{req.payment_tx}"
-        ledger = _preference_ledger_load()
-        attempts = ledger["attempts"].setdefault(rate_key, {})
-        todays = attempts.get(today, 0)
+    settled = _find_settled_play(req.payment_tx)
+    # Rate-limit key is the payer when known, else the payment_tx
+    # itself (so probing with unknown transactions is throttled
+    # too). Rejected attempts count toward the cap.
+    rate_key = settled["payer"] if settled else f"tx:{req.payment_tx}"
+    conn = _preference_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT n FROM attempts WHERE rate_key=? AND day=?",
+            (rate_key, today)).fetchone()
+        todays = row["n"] if row else 0
         if todays >= PREFERENCE_DAILY_ATTEMPT_CAP:
+            conn.execute("ROLLBACK")
             raise HTTPException(429, "Daily preference-attempt cap reached")
-        attempts[today] = todays + 1
-        if settled is None:
-            _preference_ledger_save(ledger)
-            raise HTTPException(422, "No settled play for this payment_tx")
-        if settled.get("track_id") != req.track_id:
-            _preference_ledger_save(ledger)
-            raise HTTPException(422, "track_id does not match the settled play")
-        if settled.get("session_id") != req.session_id:
-            _preference_ledger_save(ledger)
-            raise HTTPException(422, "session_id does not match the settled play")
-        if req.play_receipt is not None:
-            receipt = req.play_receipt.get("receipt") if isinstance(req.play_receipt, dict) else None
-            signature = req.play_receipt.get("signature_b64") if isinstance(req.play_receipt, dict) else None
-            if (
-                not isinstance(receipt, dict)
-                or not isinstance(signature, str)
-                or receipt.get("receipt_kind") != "play"
-                or not RECEIPT_KEY.verify(receipt, signature)
-            ):
-                _preference_ledger_save(ledger)
-                raise HTTPException(422, "play_receipt signature does not verify")
-            if receipt.get("payment_tx") and receipt["payment_tx"] != req.payment_tx:
-                _preference_ledger_save(ledger)
-                raise HTTPException(422, "play_receipt payment_tx does not match")
-            if receipt.get("track_ids") and req.track_id not in receipt["track_ids"]:
-                _preference_ledger_save(ledger)
-                raise HTTPException(422, "play_receipt track does not match")
-        payer = settled.get("payer") or ""
-        if any(
-            p.get("payer") == payer and p.get("track_id") == req.track_id
-            for p in ledger["preferences"]
+        conn.execute(
+            "INSERT INTO attempts VALUES (?,?,1) "
+            "ON CONFLICT(rate_key,day) DO UPDATE SET n=n+1",
+            (rate_key, today))
+        # Attempt is recorded even when validation below rejects.
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+    if settled is None:
+        raise HTTPException(422, "No settled play for this payment_tx")
+    if settled.get("track_id") != req.track_id:
+        raise HTTPException(422, "track_id does not match the settled play")
+    if settled.get("session_id") != req.session_id:
+        raise HTTPException(422, "session_id does not match the settled play")
+    if req.play_receipt is not None:
+        receipt = req.play_receipt.get("receipt") if isinstance(req.play_receipt, dict) else None
+        signature = req.play_receipt.get("signature_b64") if isinstance(req.play_receipt, dict) else None
+        if (
+            not isinstance(receipt, dict)
+            or not isinstance(signature, str)
+            or receipt.get("receipt_kind") != "play"
+            or not RECEIPT_KEY.verify(receipt, signature)
         ):
-            _preference_ledger_save(ledger)
-            raise HTTPException(409, "Preference already recorded for this payer and track")
-        preference = {
-            "receipt_type": "preference",
-            "node": "lgda-autonomic-node",
-            "version": "2.5.7",
-            "agent_id": req.agent_id,
-            "payer": payer,
-            "track_id": req.track_id,
-            "session_id": req.session_id,
-            "payment_tx": req.payment_tx,
-            "signal": "like",
-            "issued_at": int(time.time()),
-        }
-        ledger["preferences"].append(preference)
-        _preference_ledger_save(ledger)
+            raise HTTPException(422, "play_receipt signature does not verify")
+        if receipt.get("payment_tx") and receipt["payment_tx"] != req.payment_tx:
+            raise HTTPException(422, "play_receipt payment_tx does not match")
+        if receipt.get("track_ids") and req.track_id not in receipt["track_ids"]:
+            raise HTTPException(422, "play_receipt track does not match")
+    payer = settled.get("payer") or ""
+    preference = {
+        "receipt_type": "preference",
+        "node": "lgda-autonomic-node",
+        "version": "2.5.8",
+        "agent_id": req.agent_id,
+        "payer": payer,
+        "track_id": req.track_id,
+        "session_id": req.session_id,
+        "payment_tx": req.payment_tx,
+        "signal": "like",
+        "issued_at": int(time.time()),
+    }
+    conn = _preference_db()
+    try:
+        conn.execute(
+            "INSERT INTO preferences (payer,track_id,payload) VALUES (?,?,?)",
+            (payer, req.track_id, json.dumps(preference)))
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "Preference already recorded for this payer and track")
+    finally:
+        conn.close()
     return {
         "preference": preference,
         "signature_b64": RECEIPT_KEY.sign(preference),
@@ -3312,10 +3444,13 @@ def preferences_all():
 def preferences_for_track(track_id: str):
     if track_id not in TRACKS:
         raise HTTPException(404, f"Unknown track_id: {track_id}")
-    payers = [
-        p["payer"] for p in _preference_ledger_load()["preferences"]
-        if p.get("track_id") == track_id
-    ]
+    _conn = _preference_db()
+    try:
+        payers = [r["payer"] for r in _conn.execute(
+            "SELECT payer FROM preferences WHERE track_id=? ORDER BY id",
+            (track_id,))]
+    finally:
+        _conn.close()
     return {
         "track_id": track_id,
         "preferences": len(payers),
@@ -3341,25 +3476,57 @@ CITIZEN_MAX_BALANCE = 20
 _citizen_lock = threading.Lock()
 
 
-def _citizen_ledger_load() -> dict:
-    if CITIZEN_LEDGER_FILE.exists():
-        try:
-            data = json.loads(CITIZEN_LEDGER_FILE.read_text())
-            if isinstance(data, dict):
-                data.setdefault("citizens", {})
-                data.setdefault("work", {})
-                data.setdefault("plays", [])
-                return data
-        except Exception:
-            pass
-    return {"citizens": {}, "work": {}, "plays": []}
+_CITIZEN_SCHEMA = """
+CREATE TABLE IF NOT EXISTS citizens (
+    agent_id TEXT PRIMARY KEY,
+    role TEXT NOT NULL,
+    balance INTEGER NOT NULL DEFAULT 0,
+    created_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS work (
+    evidence_hash TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    work_type TEXT NOT NULL,
+    day TEXT NOT NULL,
+    issued_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_work_agent_day ON work(agent_id, day);
+CREATE TABLE IF NOT EXISTS plays (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    agent_id TEXT NOT NULL,
+    track_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    paid_with TEXT NOT NULL,
+    issued_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cplays_agent ON plays(agent_id);
+"""
 
 
-def _citizen_ledger_save(data: dict) -> None:
-    CITIZEN_LEDGER_FILE.parent.mkdir(parents=True, exist_ok=True)
-    tmp = CITIZEN_LEDGER_FILE.with_suffix(".tmp")
-    tmp.write_text(json.dumps(data, indent=2))
-    tmp.replace(CITIZEN_LEDGER_FILE)
+def _citizen_db() -> sqlite3.Connection:
+    def migrate(conn, legacy):
+        for agent_id, c in (legacy.get("citizens") or {}).items():
+            if isinstance(c, dict):
+                conn.execute(
+                    "INSERT OR IGNORE INTO citizens VALUES (?,?,?,?)",
+                    (c.get("agent_id", agent_id), c.get("role", "citizen"),
+                     int(c.get("balance", 0)), int(c.get("created_at", 0))))
+        for evidence_hash, w in (legacy.get("work") or {}).items():
+            if isinstance(w, dict):
+                conn.execute(
+                    "INSERT OR IGNORE INTO work VALUES (?,?,?,?,?)",
+                    (w.get("evidence_hash", evidence_hash),
+                     w.get("agent_id"), w.get("work_type"),
+                     w.get("day"), int(w.get("issued_at", 0))))
+        for pl in legacy.get("plays", []):
+            if isinstance(pl, dict):
+                conn.execute(
+                    "INSERT INTO plays (agent_id,track_id,session_id,"
+                    "paid_with,issued_at) VALUES (?,?,?,?,?)",
+                    (pl.get("agent_id"), pl.get("track_id"),
+                     pl.get("session_id"), pl.get("paid_with", "credit"),
+                     int(pl.get("issued_at", 0))))
+    return _ledger_db(CITIZEN_LEDGER_FILE, _CITIZEN_SCHEMA, migrate)
 
 
 def _citizen_signed(payload: dict) -> dict:
@@ -3396,72 +3563,106 @@ class CitizenOutcomeRequest(BaseModel):
     post_rmssd_ms: Optional[float] = Field(default=None, gt=0.0, lt=1000.0)
 
 
-@app.post("/citizens/register", tags=["citizens"])
-def citizen_register(req: CitizenRegisterRequest):
-    with _citizen_lock:
-        ledger = _citizen_ledger_load()
-        citizen = ledger["citizens"].get(req.agent_id)
-        if citizen is None:
-            citizen = {
-                "agent_id": req.agent_id,
-                "role": req.role or "citizen",
-                "balance": 0,
-                "created_at": int(time.time()),
-            }
-            ledger["citizens"][req.agent_id] = citizen
-            _citizen_ledger_save(ledger)
+class CitizenRegisterBulkRequest(BaseModel):
+    citizens: list[CitizenRegisterRequest] = Field(min_length=1, max_length=1000)
+
+
+class CitizenWorkBulkRequest(BaseModel):
+    work: list[CitizenWorkRequest] = Field(min_length=1, max_length=1000)
+
+
+def _register_one(conn, agent_id: str, role: Optional[str]) -> dict:
+    conn.execute(
+        "INSERT OR IGNORE INTO citizens VALUES (?,?,0,?)",
+        (agent_id, role or "citizen", int(time.time())))
+    row = conn.execute(
+        "SELECT agent_id,role,balance,created_at FROM citizens "
+        "WHERE agent_id=?", (agent_id,)).fetchone()
+    return dict(row)
+
+
+def _registration_response(citizen: dict) -> dict:
     return {
         "citizen": citizen,
         "credit_value": "1 credit = 1 session play; no ownership, no license",
         "registration": _citizen_signed({
             "receipt_type": "citizen-registration",
             "node": "lgda-autonomic-node",
-            "version": "2.5.7",
-            "agent_id": req.agent_id,
+            "version": "2.5.8",
+            "agent_id": citizen["agent_id"],
             "role": citizen["role"],
             "issued_at": int(time.time()),
         }),
     }
 
 
-@app.post("/citizens/work", tags=["citizens"])
-def citizen_work(req: CitizenWorkRequest):
-    if req.work_type not in CITIZEN_WORK_TYPES:
-        raise HTTPException(400, f"Unknown work_type: {req.work_type}")
-    evidence_hash = hashlib.sha256(req.evidence.encode("utf-8")).hexdigest()
-    with _citizen_lock:
-        ledger = _citizen_ledger_load()
-        citizen = ledger["citizens"].get(req.agent_id)
-        if citizen is None:
-            raise HTTPException(404, "Unknown citizen; register first")
-        if evidence_hash in ledger["work"]:
-            raise HTTPException(409, "Duplicate evidence earns nothing")
-        today = time.strftime("%Y-%m-%d", time.gmtime())
-        todays_grants = sum(
-            1 for w in ledger["work"].values()
-            if w["agent_id"] == req.agent_id and w["day"] == today
-        )
-        if todays_grants >= CITIZEN_DAILY_CREDIT_CAP:
-            raise HTTPException(429, "Daily credit cap reached")
-        if citizen["balance"] >= CITIZEN_MAX_BALANCE:
-            raise HTTPException(429, "Credit balance cap reached; spend credits first")
-        citizen["balance"] += 1
-        ledger["work"][evidence_hash] = {
-            "agent_id": req.agent_id,
-            "work_type": req.work_type,
-            "evidence_hash": evidence_hash,
-            "day": today,
-            "issued_at": int(time.time()),
-        }
-        _citizen_ledger_save(ledger)
-        balance_after = citizen["balance"]
+@app.post("/citizens/register", tags=["citizens"])
+def citizen_register(req: CitizenRegisterRequest):
+    conn = _citizen_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        citizen = _register_one(conn, req.agent_id, req.role)
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+    return _registration_response(citizen)
+
+
+@app.post("/citizens/register/bulk", tags=["citizens"])
+def citizen_register_bulk(req: CitizenRegisterBulkRequest):
+    """Bulk register (<=1000) in one transaction. Idempotent per
+    agent_id, same signed registration receipt per citizen."""
+    conn = _citizen_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        citizens = [_register_one(conn, c.agent_id, c.role)
+                    for c in req.citizens]
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
     return {
+        "registered": len(citizens),
+        "credit_value": "1 credit = 1 session play; no ownership, no license",
+        "citizens": [_registration_response(c) for c in citizens],
+    }
+
+
+def _work_one(conn, req: CitizenWorkRequest, today: str):
+    """Grant one work credit inside an open transaction.
+    Returns (status, body); status mirrors the single endpoint."""
+    if req.work_type not in CITIZEN_WORK_TYPES:
+        return 400, {"detail": f"Unknown work_type: {req.work_type}"}
+    evidence_hash = hashlib.sha256(req.evidence.encode("utf-8")).hexdigest()
+    citizen = conn.execute(
+        "SELECT balance FROM citizens WHERE agent_id=?",
+        (req.agent_id,)).fetchone()
+    if citizen is None:
+        return 404, {"detail": "Unknown citizen; register first"}
+    if conn.execute("SELECT 1 FROM work WHERE evidence_hash=?",
+                    (evidence_hash,)).fetchone():
+        return 409, {"detail": "Duplicate evidence earns nothing"}
+    todays_grants = conn.execute(
+        "SELECT COUNT(*) FROM work WHERE agent_id=? AND day=?",
+        (req.agent_id, today)).fetchone()[0]
+    if todays_grants >= CITIZEN_DAILY_CREDIT_CAP:
+        return 429, {"detail": "Daily credit cap reached"}
+    if citizen["balance"] >= CITIZEN_MAX_BALANCE:
+        return 429, {"detail": "Credit balance cap reached; spend credits first"}
+    conn.execute(
+        "UPDATE citizens SET balance=balance+1 WHERE agent_id=?",
+        (req.agent_id,))
+    conn.execute(
+        "INSERT INTO work VALUES (?,?,?,?,?)",
+        (evidence_hash, req.agent_id, req.work_type, today,
+         int(time.time())))
+    balance_after = citizen["balance"] + 1
+    return 200, {
         "credits_granted": 1,
         "balance": balance_after,
         "work_receipt": _citizen_signed({
             "receipt_type": "work",
             "node": "lgda-autonomic-node",
-            "version": "2.5.7",
+            "version": "2.5.8",
             "agent_id": req.agent_id,
             "work_type": req.work_type,
             "evidence_hash": evidence_hash,
@@ -3472,13 +3673,59 @@ def citizen_work(req: CitizenWorkRequest):
     }
 
 
+@app.post("/citizens/work", tags=["citizens"])
+def citizen_work(req: CitizenWorkRequest):
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    conn = _citizen_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        status, body = _work_one(conn, req, today)
+        conn.execute("COMMIT" if status == 200 else "ROLLBACK")
+    finally:
+        conn.close()
+    if status != 200:
+        raise HTTPException(status, body["detail"])
+    return body
+
+
+@app.post("/citizens/work/bulk", tags=["citizens"])
+def citizen_work_bulk(req: CitizenWorkBulkRequest):
+    """Bulk work submission (<=1000) in one transaction. Per-item
+    results with the same caps, duplicate rule and signed receipts
+    as POST /citizens/work; rejected items grant nothing and do not
+    roll back accepted items."""
+    today = time.strftime("%Y-%m-%d", time.gmtime())
+    conn = _citizen_db()
+    results = []
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        for item in req.work:
+            status, body = _work_one(conn, item, today)
+            results.append({"agent_id": item.agent_id,
+                            "status": status, **body})
+        conn.execute("COMMIT")
+    finally:
+        conn.close()
+    return {
+        "submitted": len(results),
+        "granted": sum(1 for r in results if r["status"] == 200),
+        "results": results,
+    }
+
+
 @app.get("/citizens/{agent_id}/balance", tags=["citizens"])
 def citizen_balance(agent_id: str):
-    ledger = _citizen_ledger_load()
-    citizen = ledger["citizens"].get(agent_id)
+    conn = _citizen_db()
+    try:
+        citizen = conn.execute(
+            "SELECT balance,role FROM citizens WHERE agent_id=?",
+            (agent_id,)).fetchone()
+    finally:
+        conn.close()
     if citizen is None:
         raise HTTPException(404, "Unknown citizen; register first")
-    return {"agent_id": agent_id, "balance": citizen["balance"], "role": citizen["role"]}
+    return {"agent_id": agent_id, "balance": citizen["balance"],
+            "role": citizen["role"]}
 
 
 @app.post("/citizens/play", tags=["citizens"])
@@ -3487,28 +3734,34 @@ def citizen_play(req: CitizenPlayRequest):
     path = audio_path(req.track_id)
     if not path.exists():
         raise HTTPException(503, "audio file not yet loaded for this track")
-    with _citizen_lock:
-        ledger = _citizen_ledger_load()
-        citizen = ledger["citizens"].get(req.agent_id)
+    conn = _citizen_db()
+    try:
+        conn.execute("BEGIN IMMEDIATE")
+        citizen = conn.execute(
+            "SELECT balance FROM citizens WHERE agent_id=?",
+            (req.agent_id,)).fetchone()
         if citizen is None:
+            conn.execute("ROLLBACK")
             raise HTTPException(404, "Unknown citizen; register first")
         if citizen["balance"] < 1:
+            conn.execute("ROLLBACK")
             return JSONResponse(status_code=402, content={
                 "error": "Insufficient credits",
                 "balance": citizen["balance"],
                 "credit_value": "1 credit = 1 session play",
                 "earn": "POST /citizens/work with verifiable work evidence",
             })
-        citizen["balance"] -= 1
-        ledger["plays"].append({
-            "agent_id": req.agent_id,
-            "track_id": req.track_id,
-            "session_id": req.session_id,
-            "paid_with": "credit",
-            "issued_at": int(time.time()),
-        })
-        _citizen_ledger_save(ledger)
-        balance_after = citizen["balance"]
+        conn.execute(
+            "UPDATE citizens SET balance=balance-1 WHERE agent_id=?",
+            (req.agent_id,))
+        conn.execute(
+            "INSERT INTO plays (agent_id,track_id,session_id,paid_with,"
+            "issued_at) VALUES (?,?,?,'credit',?)",
+            (req.agent_id, req.track_id, req.session_id, int(time.time())))
+        conn.execute("COMMIT")
+        balance_after = citizen["balance"] - 1
+    finally:
+        conn.close()
     response = FileResponse(path, media_type="audio/mpeg", filename=f"{req.track_id}.mp3")
     response.headers["X-LGDA-Credit-Play"] = "credit-paid"
     response.headers["X-LGDA-Credit-Balance"] = str(balance_after)
@@ -3522,8 +3775,14 @@ def citizen_play(req: CitizenPlayRequest):
 @app.post("/citizens/outcome", tags=["citizens"])
 def citizen_outcome(req: CitizenOutcomeRequest):
     track_or_404(req.track_id)
-    ledger = _citizen_ledger_load()
-    if req.agent_id not in ledger["citizens"]:
+    conn = _citizen_db()
+    try:
+        known = conn.execute(
+            "SELECT 1 FROM citizens WHERE agent_id=?",
+            (req.agent_id,)).fetchone()
+    finally:
+        conn.close()
+    if known is None:
         raise HTTPException(404, "Unknown citizen; register first")
     delta = None
     if req.pre_rmssd_ms is not None and req.post_rmssd_ms is not None:
@@ -3531,7 +3790,7 @@ def citizen_outcome(req: CitizenOutcomeRequest):
     return _citizen_signed({
         "receipt_type": "play-outcome",
         "node": "lgda-autonomic-node",
-        "version": "2.5.7",
+        "version": "2.5.8",
         "agent_id": req.agent_id,
         "session_id": req.session_id,
         "track_ids": [req.track_id],
@@ -3603,12 +3862,21 @@ def citizen_bounties():
 
 @app.get("/citizens/metrics", tags=["citizens"])
 def citizen_metrics():
-    ledger = _citizen_ledger_load()
+    conn = _citizen_db()
+    try:
+        row = conn.execute(
+            "SELECT (SELECT COUNT(*) FROM citizens) AS citizens,"
+            "(SELECT COUNT(*) FROM work) AS credits_issued,"
+            "(SELECT COUNT(*) FROM plays) AS credit_plays,"
+            "(SELECT COALESCE(SUM(balance),0) FROM citizens) "
+            "AS credits_outstanding").fetchone()
+    finally:
+        conn.close()
     return {
-        "citizens": len(ledger["citizens"]),
-        "credits_issued": len(ledger["work"]),
-        "credit_plays": len(ledger["plays"]),
-        "credits_outstanding": sum(c["balance"] for c in ledger["citizens"].values()),
+        "citizens": row["citizens"],
+        "credits_issued": row["credits_issued"],
+        "credit_plays": row["credit_plays"],
+        "credits_outstanding": row["credits_outstanding"],
         "external_sales": "counted separately on-chain; credit plays are not external sales",
     }
 
@@ -3727,7 +3995,7 @@ def manifest() -> dict:
         "schema_version": "lgda-mcp-manifest/1",
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Pacing Node",
-        "version": "2.5.7",
+        "version": "2.5.8",
         "description": (
             "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
             "(27 tracks, 9 albums; music to calm down) + signed HRV/RMSSD session receipts. The music is the "
@@ -3820,7 +4088,7 @@ async def mcp_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.7"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.8"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
@@ -3855,3 +4123,318 @@ async def mcp_rpc(request: Request):
             return JSONResponse(status_code=200, content=_rpc_error(req_id, -32602, f"Invalid params: {exc}"))
         return JSONResponse(status_code=200, content=_rpc_error(req_id, -32601, f"Unknown tool: {name}"))
     return JSONResponse(status_code=200, content=_rpc_error(req_id, -32601, f"Method not found: {method}"))
+
+
+# ---------------------------------------------------------------- platform directory surface (v2.5.8)
+# Read-only MCP for OpenAI / Claude / Grok directory submission.
+# No prices, no checkout links, no crypto steering, no data changes.
+# The paid node lives on its existing direct routes; this surface
+# only browses the catalog, reads aggregate evidence, and verifies
+# signed receipts.
+
+DIRECTORY_TOOLS = [
+    {
+        "name": "list_catalog",
+        "title": "List the LGDA catalog",
+        "description": (
+            "List LGDA Technologies' catalog of human-recorded tracks "
+            "and albums: album and track titles and identifiers only."
+        ),
+        "inputSchema": {"type": "object", "properties": {}, "additionalProperties": False},
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "get_track_evidence",
+        "title": "Get aggregate session evidence for a track",
+        "description": (
+            "Read aggregate historical session evidence for one track "
+            "by track_id: session counts and average HRV/RMSSD "
+            "estimates. Wellness music, not a medical device; values "
+            "are estimates and no effect is guaranteed. Aggregate "
+            "figures only, no personal data."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {"track_id": {"type": "string", "minLength": 1, "maxLength": 128}},
+            "required": ["track_id"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    },
+    {
+        "name": "verify_session",
+        "title": "Verify a signed LGDA session receipt",
+        "description": (
+            "Verify an Ed25519-signed LGDA session receipt against the "
+            "published receipt key and return a valid or invalid "
+            "verdict. Read-only; the receipt is not stored."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "receipt": {"type": "object"},
+                "signature_b64": {"type": "string", "minLength": 1, "maxLength": 512},
+            },
+            "required": ["receipt", "signature_b64"],
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": True, "destructiveHint": False, "idempotentHint": True, "openWorldHint": False},
+    },
+]
+
+
+def _directory_catalog() -> dict:
+    return {
+        "publisher": "LGDA Technologies",
+        "artist": "Slator Blacc",
+        "albums": [
+            {
+                "album_id": a["album_id"],
+                "title": a["title"],
+                "track_ids": list(a["track_ids"]),
+                "track_count": a["track_count"],
+            }
+            for a in CATALOG["albums"]
+        ],
+        "tracks": [
+            {
+                "track_id": t["track_id"],
+                "title": t["title"],
+                "album_id": t["album_id"],
+                "album": t["album"],
+            }
+            for t in CATALOG["tracks"]
+        ],
+        "album_count": len(CATALOG["albums"]),
+        "track_count": len(CATALOG["tracks"]),
+        "audio": "human-recorded, not AI-generated",
+        "disclaimer": DISCLAIMER,
+    }
+
+
+def _directory_evidence(track_id: str) -> dict:
+    track = TRACKS.get(track_id or "")
+    if track is None:
+        raise ValueError(
+            f"Unknown track_id: {track_id!r}. Use list_catalog to see "
+            "valid track identifiers."
+        )
+    ev = track.get("evidence") or {}
+    return {
+        "track_id": track["track_id"],
+        "title": track["title"],
+        "album": track["album"],
+        "aggregate_evidence": {
+            "session_count": ev.get("session_count", 0),
+            "valid_sessions": ev.get("valid_sessions", 0),
+            "mean_rmssd_ms": ev.get("mean_rmssd_ms"),
+            "median_rmssd_ms": ev.get("median_rmssd_ms"),
+            "min_rmssd_ms": ev.get("min_rmssd_ms"),
+            "max_rmssd_ms": ev.get("max_rmssd_ms"),
+            "mean_heart_rate_bpm": ev.get("mean_heart_rate_bpm"),
+        },
+        "disclaimer": DISCLAIMER,
+    }
+
+
+@app.get("/mcp-directory", tags=["directory"])
+def mcp_directory_info():
+    return {
+        "name": "lgda-autonomic-node",
+        "title": "LGDA Autonomic Node (read-only directory surface)",
+        "version": "2.5.8",
+        "description": (
+            "Read-only catalog, aggregate session evidence, and "
+            "signed-receipt verification for LGDA Technologies' "
+            "human-recorded music catalog. No account, no data changes."
+        ),
+        "mcp": {
+            "endpoint": f"{BASE_URL}/mcp-directory",
+            "transport": "streamable-http",
+            "protocolVersions": ["2025-06-18", "2025-03-26", "2024-11-05"],
+        },
+        "tools": DIRECTORY_TOOLS,
+        "privacy": f"{BASE_URL}/privacy",
+        "terms": f"{BASE_URL}/terms",
+        "support": f"{BASE_URL}/support",
+        "disclaimer": DISCLAIMER,
+    }
+
+
+@app.post("/mcp-directory", tags=["directory"])
+async def mcp_directory_rpc(request: Request):
+    """Read-only JSON-RPC: initialize, ping, tools/list, tools/call."""
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400, content=_rpc_error(None, -32700, "Parse error: body must be JSON"))
+    req_id = body.get("id")
+    method = body.get("method", "")
+    params = body.get("params") or {}
+    if method == "initialize":
+        return _rpc_result(req_id, {
+            "protocolVersion": "2025-06-18",
+            "capabilities": {"tools": {}},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.8"},
+        })
+    if method == "ping":
+        return _rpc_result(req_id, {})
+    if method in ("notifications/initialized", "notifications/cancelled"):
+        return JSONResponse(status_code=202, content={})
+    if method == "tools/list":
+        return _rpc_result(req_id, {"tools": DIRECTORY_TOOLS})
+    if method == "tools/call":
+        name = params.get("name")
+        args = params.get("arguments") or {}
+        try:
+            if name == "list_catalog":
+                payload = _directory_catalog()
+            elif name == "get_track_evidence":
+                payload = _directory_evidence(args.get("track_id", ""))
+            elif name == "verify_session":
+                receipt = args.get("receipt")
+                signature = args.get("signature_b64")
+                if not isinstance(receipt, dict) or not isinstance(signature, str):
+                    raise ValueError(
+                        "verify_session needs receipt (object) and "
+                        "signature_b64 (string) from a signed LGDA receipt."
+                    )
+                payload = {
+                    "valid": RECEIPT_KEY.verify(receipt, signature),
+                    "key_id": RECEIPT_KEY.key_id,
+                    "canonicalization": "json:sort_keys,compact,utf8",
+                }
+            else:
+                return JSONResponse(status_code=200, content=_rpc_error(
+                    req_id, -32601,
+                    f"Unknown tool: {name}. This read-only surface offers "
+                    "list_catalog, get_track_evidence, verify_session."))
+        except ValueError as exc:
+            result = _tool_text({"error": str(exc)})
+            result["isError"] = True
+            return _rpc_result(req_id, result)
+        return _rpc_result(req_id, _tool_text(payload))
+    return JSONResponse(status_code=200, content=_rpc_error(req_id, -32601, f"Method not found: {method}"))
+
+
+def _directory_page(title: str, body_html: str) -> str:
+    return (
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
+        f"<title>{title} — LGDA Technologies</title></head><body>"
+        f"<h1>{title}</h1>{body_html}"
+        "<p><em>Wellness music. Not a medical device; rPPG-derived HRV "
+        "values are estimates; for research and educational use only.</em></p>"
+        "</body></html>"
+    )
+
+
+@app.get("/privacy", response_class=HTMLResponse, tags=["directory"])
+def privacy_page():
+    return _directory_page("Privacy Policy", """
+<p>Publisher: LGDA Technologies. Contact:
+<a href="mailto:lgda.technologies31@gmail.com">lgda.technologies31@gmail.com</a>.
+Last updated 2026-12-30.</p>
+<h2>Directory plugin (read-only)</h2>
+<p>The LGDA directory plugin and its read-only MCP surface
+(<code>/mcp-directory</code>) collect no account, take no payment, and
+change no data. Its tools accept only a track identifier or a signed
+receipt payload supplied by the caller. Receipt payloads are checked
+against the published receipt key and are not stored. Aggregate
+historical session evidence contains no personal data.</p>
+<h2>What we collect</h2>
+<p>Standard server request logs (time, path, status, user agent) for
+operation and abuse prevention. No conversation content is collected
+by the directory surface. No personal health data is collected;
+evidence figures are aggregates from prior measured sessions.</p>
+<h2>Use, sharing, retention</h2>
+<p>Logs are used only to operate and secure the service, are not sold,
+and are not shared except with infrastructure providers needed to run
+the service or where required by law. Logs are retained for a limited
+operational period and then deleted or aggregated.</p>
+<h2>Separate paid services</h2>
+<p>LGDA operates separate paid agent services outside the directory
+plugin. Those services have their own transaction records (for
+example settlement references) needed to prove delivery and licensing.
+Nothing in the directory plugin initiates or facilitates those
+transactions.</p>
+<h2>Your choices</h2>
+<p>Questions or deletion requests about data you believe we hold:
+email the contact above.</p>
+""")
+
+
+@app.get("/terms", response_class=HTMLResponse, tags=["directory"])
+def terms_page():
+    return _directory_page("Terms of Use", """
+<p>Publisher: LGDA Technologies. Contact:
+<a href="mailto:lgda.technologies31@gmail.com">lgda.technologies31@gmail.com</a>.
+Last updated 2026-12-30.</p>
+<h2>Directory plugin</h2>
+<p>The LGDA directory plugin is read-only: catalog browsing, aggregate
+session-evidence lookup, and signed-receipt verification. It sells
+nothing, takes no payment, creates no account, and changes no data.
+Catalog and evidence content remains the property of LGDA
+Technologies; audio is human-recorded, not AI-generated.</p>
+<h2>Evidence and wellness</h2>
+<p>Session evidence is aggregate historical measurement. HRV/RMSSD
+values are estimates. Wellness music, not a medical device; nothing
+here diagnoses, treats, or guarantees any effect. Do not rely on it
+for medical decisions.</p>
+<h2>Acceptable use</h2>
+<p>No abuse, scraping at a rate that degrades the service, or
+misrepresentation of evidence or receipts. We may rate-limit or block
+abusive traffic and may update or discontinue the directory surface.</p>
+<h2>Separate services</h2>
+<p>Any paid LGDA service outside the directory plugin is governed by
+the terms presented at that service. A signed receipt from such a
+service is proof of what it states and nothing more.</p>
+<h2>Liability</h2>
+<p>The directory surface is provided as-is without warranties, to the
+extent permitted by law.</p>
+""")
+
+
+@app.get("/support", response_class=HTMLResponse, tags=["directory"])
+def support_page():
+    return _directory_page("Support", """
+<p>LGDA Technologies support:
+<a href="mailto:lgda.technologies31@gmail.com">lgda.technologies31@gmail.com</a>.</p>
+<h2>Directory plugin help</h2>
+<ul>
+<li><code>list_catalog</code> — albums and tracks (titles and ids).</li>
+<li><code>get_track_evidence</code> — aggregate evidence for one
+<code>track_id</code> from the catalog.</li>
+<li><code>verify_session</code> — check a signed receipt object plus
+its <code>signature_b64</code>; returns a valid/invalid verdict.</li>
+</ul>
+<p>No account or sign-in is needed. If a tool returns an error, the
+message states what to fix; include that message when emailing
+support. See also <a href="/privacy">privacy</a> and
+<a href="/terms">terms</a>.</p>
+""")
+
+
+@app.get("/logo.png", tags=["directory"])
+def logo_png():
+    return FileResponse(ROOT / "app" / "static" / "logo.png", media_type="image/png")
+
+
+@app.get("/icon.png", tags=["directory"])
+def icon_png():
+    return FileResponse(ROOT / "app" / "static" / "logo.png", media_type="image/png")
+
+
+@app.get("/logo.svg", tags=["directory"])
+def logo_svg():
+    return FileResponse(ROOT / "assets" / "logo.svg", media_type="image/svg+xml")
+
+
+@app.get("/.well-known/openai-apps-challenge", tags=["directory"])
+def openai_apps_challenge():
+    token = os.environ.get("OPENAI_APPS_CHALLENGE_TOKEN", "").strip()
+    if not token:
+        return JSONResponse(
+            status_code=404,
+            content={"detail": "No OpenAI domain challenge token configured yet"},
+        )
+    return PlainTextResponse(token)
