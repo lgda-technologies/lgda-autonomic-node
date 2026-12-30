@@ -16,6 +16,14 @@ primary_region = "iad"
   min_machines_running = 1
   processes = ["app"]
 
+  # 222k sales/day scale leg: allow deep request concurrency on the
+  # single machine (avg 2.6 sales/s, bursts far above); discovery
+  # documents are cached bytes, paid doors are facilitator-bound.
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 200
+    hard_limit = 250
+
 [[vm]]
   memory = "512mb"
   cpu_kind = "shared"

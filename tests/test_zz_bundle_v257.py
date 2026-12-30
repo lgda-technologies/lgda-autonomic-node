@@ -99,3 +99,36 @@ def test_stream_402_description_402index():
             assert phrase in d
         v2 = json.loads(base64.b64decode(r.headers["payment-required"]))
         assert v2["resource"]["description"] == d
+
+
+def test_discovery_cached_with_cache_control():
+    for path in ["/.well-known/x402", "/.well-known/x402.json",
+                 "/.well-known/x402-service.json",
+                 "/.well-known/pricing.json",
+                 "/.well-known/agent-card.json"]:
+        r1 = client.get(path)
+        r2 = client.get(path)
+        assert r1.status_code == 200, path
+        assert r1.headers["cache-control"] == "public, max-age=300", path
+        assert r1.content == r2.content, path
+
+
+def test_signed_receipt_carries_pricing_ladder():
+    r = client.post("/verify-session", json={
+        "session_id": "scale-test", "agent_id": "scale-agent", "track_id": "midnight",
+        "receipt_kind": "play",
+        "pre": {"rmssd_ms": 40.0}, "post": {"rmssd_ms": 45.0},
+    })
+    assert r.status_code == 200, r.text
+    receipt = r.json()["receipt"]
+    prices = [t["price_usd"] for t in receipt["pricing_ladder"]]
+    assert prices == [0.05, 0.05, 0.05, 5.99, 14.99]
+    assert receipt["next_action"]["pricing_ladder"] == receipt["pricing_ladder"]
+    assert receipt["license"].startswith("none")
+
+
+def test_fly_concurrency_for_222k_day():
+    import pathlib
+    toml = (pathlib.Path(__file__).parent.parent / "fly.toml").read_text()
+    assert "[http_service.concurrency]" in toml
+    assert "hard_limit = 250" in toml

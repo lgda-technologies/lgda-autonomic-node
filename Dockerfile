@@ -19,4 +19,4 @@ EXPOSE 8000
 # app must listen there regardless of any $PORT the platform sets.
 # scripts/build_image.py (hand-built image, used when Fly's remote builders
 # are unreachable) uses this same command.
-CMD ["sh", "-c", "python -m uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+CMD ["sh", "-c", "python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --backlog 2048 --limit-concurrency 250 --timeout-keep-alive 5"]

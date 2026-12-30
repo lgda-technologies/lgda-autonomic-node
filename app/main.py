@@ -106,7 +106,11 @@ What changed from v1 (see README.md for the full list):
   protocolVersion, tags and the $0.05 evidence skill; /stream
   402 + manifest descriptions name ownership price, natural
   phrases and the $0.05 session alternative (402Index surface).
-  No price, payment, settlement or catalog change.
+  Scale leg (222k sales/day target): discovery documents served
+  from cached serialized bytes with Cache-Control, OpenAPI schema
+  cached, Fly request concurrency raised; signed receipts carry
+  the full pricing ladder. No price, payment, settlement or
+  catalog change.
 
 Wording: "wellness music". Not a medical device; rPPG-derived HRV
 values are estimates; for research and educational use only.
@@ -147,7 +151,7 @@ from urllib.parse import parse_qs, urlparse
 
 import httpx
 from fastapi import FastAPI, Header, HTTPException, Query, Request
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
+from fastapi.responses import FileResponse, Response, HTMLResponse, JSONResponse, PlainTextResponse, RedirectResponse
 from pydantic import BaseModel, Field
 
 try:
@@ -507,7 +511,13 @@ app.add_middleware(_Cors402Middleware)
 _orig_openapi = app.openapi
 
 
+_OPENAPI_CACHE = None
+
+
 def custom_openapi():
+    global _OPENAPI_CACHE
+    if _OPENAPI_CACHE is not None:
+        return _OPENAPI_CACHE
     """OpenAPI with the x-guidance hint x402gle's discovery prefers
     (see https://www.x402gle.com/agent.md): the document itself tells
     an agent what the API is for and how to pay for it."""
@@ -520,6 +530,7 @@ def custom_openapi():
         "Unpaid returns HTTP 402; retry with PAYMENT-SIGNATURE (v2) or "
         "X-PAYMENT (v1). Catalog /catalog, manifest /.well-known/x402.json."
     )
+    _OPENAPI_CACHE = schema
     return schema
 
 
@@ -1319,14 +1330,33 @@ def x402_manifest() -> dict:
     }
 
 
+_DISCOVERY_CACHE: dict = {}
+_DISCOVERY_HEADERS = {
+    "Access-Control-Allow-Origin": "*",
+    "Cache-Control": "public, max-age=300",
+}
+
+
+def _cached_json(key: str, builder) -> Response:
+    """Discovery documents are static between deploys; serve cached
+    serialized bytes so 222k-sales/day discovery traffic never
+    rebuilds or re-serializes manifests per request."""
+    body = _DISCOVERY_CACHE.get(key)
+    if body is None:
+        body = json.dumps(builder(), separators=(",", ":")).encode()
+        _DISCOVERY_CACHE[key] = body
+    return Response(content=body, media_type="application/json",
+                    headers=_DISCOVERY_HEADERS)
+
+
 @app.get("/.well-known/x402", tags=["discovery"])
 def well_known_x402():
-    return x402_manifest()
+    return _cached_json("x402", x402_manifest)
 
 
 @app.get("/.well-known/x402.json", tags=["discovery"])
 def well_known_x402_json():
-    return x402_manifest()
+    return _cached_json("x402", x402_manifest)
 
 
 @app.get("/.well-known/pricing.json", tags=["discovery"])
@@ -1334,7 +1364,7 @@ def well_known_pricing():
     """Standalone machine-readable pricing ladder (same list the
     x402 manifest embeds): $0.05 session play, $0.05 daily check-in,
     $5.99 track ownership, $14.99 album ownership."""
-    return {
+    return _cached_json("pricing", lambda: {
         "name": "LGDA Autonomic Pacing Node",
         "currency": "USDC",
         "network": caip2_network(X402_NETWORK),
@@ -1345,7 +1375,7 @@ def well_known_pricing():
         "manifest": f"{BASE_URL}/.well-known/x402.json",
         "pricing_ladder": pricing_ladder(),
         "disclaimer": DISCLAIMER,
-    }
+    })
 
 
 def x402_service_manifest() -> dict:
@@ -1398,11 +1428,7 @@ def x402_service_manifest() -> dict:
 
 @app.get("/.well-known/x402-service.json", tags=["discovery"])
 def well_known_x402_service():
-    return JSONResponse(
-        content=x402_service_manifest(),
-        media_type="application/json",
-        headers={"Access-Control-Allow-Origin": "*"},
-    )
+    return _cached_json("x402-service", x402_service_manifest)
 
 
 @app.get("/.well-known/x402-trust.txt", tags=["discovery"])
@@ -1641,11 +1667,7 @@ def agent_card() -> dict:
 @app.get("/.well-known/agent.json", tags=["discovery"])
 @app.get("/.well-known/agent-card.json", tags=["discovery"])
 def well_known_agent_card():
-    return JSONResponse(
-        content=agent_card(),
-        media_type="application/json",
-        headers={"Access-Control-Allow-Origin": "*"},
-    )
+    return _cached_json("agent-card", agent_card)
 
 
 HANDORA_CLAIM_TOKEN = "handora_claim_b5e2a4425fc50414621e452d47a98dba\nhandora_claim_c7811cf219ebf388ea54e4dc377781c8"
@@ -3009,7 +3031,8 @@ def receipt_next_action(kind: str, track_ids: list) -> dict:
         steps = [repeat, ownership, pilot, proof]
     else:  # play
         steps = [repeat, prefer, ownership, cohort, pilot, proof]
-    return {"relay": "receipt-relay-v1", "steps": steps}
+    return {"relay": "receipt-relay-v1", "steps": steps,
+            "pricing_ladder": pricing_ladder()}
 
 
 def build_receipt(req: VerifySessionRequest) -> dict:
@@ -3059,6 +3082,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         "issued_at": int(time.time()),
         "disclaimer": DISCLAIMER,
         "next_action": receipt_next_action(req.receipt_kind, track_ids),
+        "pricing_ladder": pricing_ladder(),
     }
     # v2.5.4: a play outcome for a check-in session_id attaches its
     # RMSSD pre/post + delta to the matching repeat-ledger run.

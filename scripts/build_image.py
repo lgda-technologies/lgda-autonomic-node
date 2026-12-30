@@ -171,7 +171,7 @@ def build_config(manifest, paths, layer_digest, diff_id, layer_size):
     c = cfg.setdefault("config", {})
     c["WorkingDir"] = "/app"
     c["Cmd"] = ["sh", "-c",
-                "python -m uvicorn app.main:app --host 0.0.0.0 --port 8000"]
+                "python -m uvicorn app.main:app --host 0.0.0.0 --port 8000 --backlog 2048 --limit-concurrency 250 --timeout-keep-alive 5"]
     c.setdefault("ExposedPorts", {})["8000/tcp"] = {}
     c.pop("Entrypoint", None)
     cfg.setdefault("rootfs", {}).setdefault("diff_ids", []).append(diff_id)
