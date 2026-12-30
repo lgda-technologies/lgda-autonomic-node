@@ -686,8 +686,10 @@ def test_well_known_x402_manifest():
         assert m["network"] == "eip155:84532"
         assert m["asset"] == "0x036CbD53842c5426634e7929541eC2318f3dCF7e"
         assert m["payTo"] == "0x8da12fca05e38aeda66f112fcf2ef6036c7bd666"
-        # 27 track + 9 album + 27 session-play + 27 calm-play + 30 intent-play resources.
-        assert len(m["resources"]) == 147, path
+        # Canonicalized 2026-12-30: 27 track + 9 album + 2 canonical
+        # $0.05 doors (/play, /check-in). Was 147 with 111 duplicate
+        # $0.05 per-track/alias resources.
+        assert len(m["resources"]) == 38, path
         track = next(x for x in m["resources"] if "track_id=midnight" in x["resource"] and "/stream?" in x["resource"])
         assert track["accepts"][0]["amount"] == "5990000"
         assert track["inputSchema"]["required"] == ["track_id", "session_id"]
@@ -695,7 +697,7 @@ def test_well_known_x402_manifest():
         album = next(x for x in m["resources"] if "album_id=porter-ave" in x["resource"])
         assert album["accepts"][0]["amount"] == "14990000"
         assert "track_id=" in album["resource"]  # album pays on a track URL
-        assert len(m["endpoints"]) == 9
+        assert len(m["endpoints"]) == 4  # /stream x2, /play, /check-in
         assert {e["price_usd"] for e in m["endpoints"]} == {5.99, 14.99, 0.05}
         for endpoint in m["endpoints"]:
             assert "music to calm down" in endpoint["description"], path
@@ -1081,16 +1083,24 @@ def test_natural_phrases_in_play_and_checkin_402s_v255():
 
 
 def test_well_known_x402_manifest_includes_session_plays():
-    """v2.5.0: the manifest lists the 27 $0.05 session-play resources
-    on both play aliases, each clearly marked as no-ownership."""
+    """Canonicalized 2026-12-30: exactly two indexed $0.05 doors
+    (/play, /check-in), track choice as a 27-value enum; the
+    /calm/play and intent aliases are functional but de-indexed —
+    absent from resources, endpoints and OpenAPI."""
     for path in ["/.well-known/x402", "/.well-known/x402.json"]:
         m = client.get(path).json()
-        plays = [x for x in m["resources"] if "/play?" in x["resource"]]
-        assert len(plays) == 84, path
-        assert len([x for x in plays if "/calm/play?" in x["resource"]]) == 27, path
-        for alias in ["/focus/play?", "/hrv/play?", "/rmssd/play?", "/calm-down/play?", "/wellness/play?"]:
-            assert len([x for x in plays if alias in x["resource"]]) == 6, path
+        plays = [x for x in m["resources"]
+                 if x["accepts"][0]["amount"] == "50000"]
+        assert len(plays) == 2, path
+        assert {x["resource"].rsplit("/", 1)[-1] for x in plays} == {
+            "play", "check-in"}, path
+        for alias in ["/calm/play", "/focus/play", "/hrv/play",
+                      "/rmssd/play", "/calm-down/play", "/wellness/play"]:
+            assert alias not in json.dumps(m), (path, alias)
+        assert [e["path"] for e in m["endpoints"]] == [
+            "/stream", "/stream", "/play", "/check-in"], path
         for p in plays:
+            assert len(p["inputSchema"]["properties"]["track_id"]["enum"]) == 27
             assert p["accepts"][0]["amount"] == "50000", path
             assert "no ownership" in p["description"], path
             assert p["inputSchema"]["required"] == ["track_id", "session_id"], path
@@ -1465,12 +1475,13 @@ def test_mcp_daily_check_in_tool():
 
 
 def test_well_known_x402_manifest_includes_check_ins():
-    """v2.5.2: the manifest lists the 27 $0.05 /check-in resources,
-    each marked no-ownership with the repeatable sentence."""
+    """Canonicalized 2026-12-30: one $0.05 /check-in door resource,
+    marked no-ownership with the repeatable sentence."""
     for path in ["/.well-known/x402", "/.well-known/x402.json"]:
         m = client.get(path).json()
-        cis = [x for x in m["resources"] if "/check-in?" in x["resource"]]
-        assert len(cis) == 27, path
+        cis = [x for x in m["resources"]
+               if x["resource"].endswith("/check-in")]
+        assert len(cis) == 1, path
         for p in cis:
             assert p["accepts"][0]["amount"] == "50000", path
             assert "no ownership" in p["description"], path
@@ -1515,3 +1526,38 @@ def test_no_standing_order_or_recurring_mandate():
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     names = [t["name"] for t in r.json()["result"]["tools"]]
     assert not any("recurr" in n or "standing" in n or "subscription" in n for n in names)
+
+
+def test_pricing_ladder_well_known_and_manifest():
+    """2026-12-30: machine-readable pricing ladder — standalone at
+    /.well-known/pricing.json and embedded in the x402 manifest,
+    identical, cheapest door first, prices from the constants."""
+    r = client.get("/.well-known/pricing.json")
+    assert r.status_code == 200
+    ladder = r.json()["pricing_ladder"]
+    assert [t["id"] for t in ladder] == [
+        "session-play", "daily-check-in",
+        "track-ownership", "album-ownership"]
+    assert [t["price_usd"] for t in ladder] == [0.05, 0.05, 5.99, 14.99]
+    assert [t["price_usdc_atomic"] for t in ladder] == [
+        "50000", "50000", "5990000", "14990000"]
+    assert ladder[0]["endpoint"].endswith("/play")
+    assert ladder[1]["endpoint"].endswith("/check-in")
+    assert ladder[-1]["next_tier"] is None
+    m = client.get("/.well-known/x402.json").json()
+    assert m["pricing_ladder"] == ladder
+    assert m["pricing"].endswith("/.well-known/pricing.json")
+
+
+def test_alias_routes_functional_but_deindexed():
+    """2026-12-30: alias play routes still serve the $0.05 402 but
+    no longer appear in OpenAPI (de-indexed, not removed)."""
+    spec = client.get("/openapi.json").json()
+    for alias in ["/calm/play", "/focus/play", "/hrv/play",
+                  "/rmssd/play", "/calm-down/play", "/wellness/play"]:
+        assert alias not in spec["paths"], alias
+        r = client.get(alias, params={"track_id": "midnight",
+                                       "session_id": "t1"})
+        assert r.status_code == 402, alias
+        assert r.json()["accepts"][0]["maxAmountRequired"] == "50000", alias
+    assert "/play" in spec["paths"] and "/check-in" in spec["paths"]

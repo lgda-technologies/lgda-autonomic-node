@@ -88,6 +88,17 @@ What changed from v1 (see README.md for the full list):
   carries, so agent registries that scan the node's own 402 text
   find LGDA on plain-language queries. No price, payment,
   settlement, catalog or endpoint change.
+- Unreleased (2026-12-30, agents-only ruling): manifest
+  canonicalization. /.well-known/x402(.json) drops from 147
+  resources to 38 — two canonical $0.05 doors (/play, /check-in,
+  track_id enum) + 27 track + 9 album ownership resources — and
+  endpoints[] from 9 to the 4 canonical doors. The /calm/play and
+  intent-alias routes stay functional at the same price but are
+  removed from the manifest and OpenAPI. Adds a machine-readable
+  pricing ladder (embedded in the manifest, standalone at
+  /.well-known/pricing.json). No price, payment, settlement,
+  catalog or handler change. Version strings stay 2.5.5 until the
+  deploy that ships this.
 
 Wording: "wellness music". Not a medical device; rPPG-derived HRV
 values are estimates; for research and educational use only.
@@ -961,6 +972,64 @@ def receipt_key():
 
 # ---------------------------------------------------------------- discovery: x402 manifest, trust, server card
 
+def pricing_ladder() -> list:
+    """Machine-readable price ladder, cheapest door first. One entry
+    per canonical product; the same list is embedded in the x402
+    manifest and served standalone at /.well-known/pricing.json so
+    an agent can price the whole node from one fetch. Prices are
+    read from the module constants — never restated by hand."""
+    network = caip2_network(X402_NETWORK)
+    asset = usdc_asset(X402_NETWORK)
+    def tier(tier_id, label, price_usd, atomic, endpoint, grants, repeat, next_tier):
+        return {
+            "id": tier_id,
+            "label": label,
+            "price_usd": price_usd,
+            "price_usdc_atomic": str(atomic),
+            "currency": "USDC",
+            "asset": asset,
+            "network": network,
+            "payTo": PAY_TO_ADDRESS,
+            "protocol": "x402",
+            "endpoint": f"{BASE_URL}{endpoint}",
+            "method": "GET",
+            "grants": grants,
+            "repeat": repeat,
+            "next_tier": next_tier,
+        }
+    return [
+        tier("session-play", "One measured session play, any catalog track",
+             SESSION_PLAY_PRICE_USD, SESSION_PLAY_PRICE_ATOMIC, "/play",
+             "one play of one MP3 in the buying agent's session; signed "
+             "outcome receipt via POST /verify-session receipt_kind=play; "
+             "no ownership, no file retention, no session token",
+             "repeatable: each run is a new $0.05 paid call",
+             "daily-check-in"),
+        tier("daily-check-in", "Daily measured check-in (scheduled session play)",
+             SESSION_PLAY_PRICE_USD, SESSION_PLAY_PRICE_ATOMIC, "/check-in",
+             "same single play as session-play, plus the run is recorded "
+             "in the per-agent repeat ledger (GET /check-in/history?agent_id=...) "
+             "with run count, streak, suggested next track and RMSSD deltas",
+             "repeatable on a daily/weekly cadence; no subscription, no "
+             "stored payment, no pull access",
+             "track-ownership"),
+        tier("track-ownership", "Own one track (single-buyer license)",
+             TRACK_PRICE_USD, TRACK_PRICE_ATOMIC, "/stream",
+             "the MP3 file for one track_id plus a 24h session token; "
+             "signed purchase receipt is the proof of license; LGDA "
+             "keeps masters and copyright",
+             "one payment per track",
+             "album-ownership"),
+        tier("album-ownership", "Own one album, all 3 tracks (single-buyer license)",
+             ALBUM_PRICE_USD, ALBUM_PRICE_ATOMIC, "/stream",
+             "all 3 MP3 tracks of one album_id (pay on the first track's "
+             "URL with album_id; the session token unlocks the other two); "
+             "signed purchase receipt is the proof of license",
+             "one payment per album",
+             None),
+    ]
+
+
 def x402_manifest() -> dict:
     """Machine-readable x402 discovery manifest.
 
@@ -1036,122 +1105,67 @@ def x402_manifest() -> dict:
                 "description": "MP3 audio file (first track of the album)",
             },
         })
-    # Session-play resources (v2.5.0): one per track at $0.05. A play
-    # streams the track once and grants no ownership — no file is
-    # kept and no session token is issued. A signed outcome receipt
-    # is available via /verify-session receipt_kind="play".
-    for track in CATALOG["tracks"]:
-        tid = track["track_id"]
-        resources.append({
-            "resource": f"{BASE_URL}/play?track_id={tid}&session_id=your-session-id",
-            "type": "http",
-            "method": "GET",
-            "description": (
-                f"Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — calm music session play, music to calm down or focus music listening in an HRV measured session: {track['title']} "
-                f"({track['album']}) — one $0.05 play, MP3, RMSSD music evidence; music to calm down, no ownership. " + NATURAL_PHRASES_SENTENCE
-            ),
-            "accepts": [x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC)],
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "track_id": {"type": "string", "const": tid},
-                    "session_id": {"type": "string", "description": "Caller-chosen session id"},
-                },
-                "required": ["track_id", "session_id"],
-            },
-            "outputSchema": {
-                "type": "string",
-                "contentMediaType": "audio/mpeg",
-                "description": "MP3 audio file (single play; no file is kept)",
-            },
-        })
-    # Calm-play alias resources: same $0.05 play on the /calm/play
-    # route so calm-intent indexes see a calm-slugged paid resource.
-    for track in CATALOG["tracks"]:
-        tid = track["track_id"]
-        resources.append({
-            "resource": f"{BASE_URL}/calm/play?track_id={tid}&session_id=your-session-id",
-            "type": "http",
-            "method": "GET",
-            "description": (
-                f"Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — calm music session play, music to calm down or focus music listening in an HRV measured session: {track['title']} "
-                f"({track['album']}) — one $0.05 play, MP3, RMSSD music evidence, no ownership"
-            ),
-            "accepts": [x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC)],
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "track_id": {"type": "string", "const": tid},
-                    "session_id": {"type": "string", "description": "Caller-chosen session id"},
-                },
-                "required": ["track_id", "session_id"],
-            },
-            "outputSchema": {
-                "type": "string",
-                "contentMediaType": "audio/mpeg",
-                "description": "MP3 audio file (single play; no file is kept)",
-            },
-        })
-    # Intent-play alias resources for the evidence-bearing tracks:
-    # same $0.05 play on intent-slugged routes so routers that rank
-    # by resource path can surface LGDA for focus/HRV/RMSSD/calm-down
-    # asks without duplicating the full catalog for every phrase.
-    for alias_path, alias_label in INTENT_PLAY_ALIASES:
-        for tid in EVIDENCE_TRACK_IDS:
-            track = TRACKS[tid]
-            resources.append({
-                "resource": f"{BASE_URL}{alias_path}?track_id={tid}&session_id=your-session-id",
-                "type": "http",
-                "method": "GET",
-                "description": (
-                    f"{alias_label} — calm music and focus music for an HRV measured session: {track['title']} "
-                    f"({track['album']}) — one $0.05 play, MP3, RMSSD music evidence; music to calm down, no ownership"
-                ),
-                "accepts": [x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC)],
-                "inputSchema": {
-                    "type": "object",
-                    "properties": {
-                        "track_id": {"type": "string", "const": tid},
-                        "session_id": {"type": "string", "description": "Caller-chosen session id"},
-                    },
-                    "required": ["track_id", "session_id"],
-                },
-                "outputSchema": {
-                    "type": "string",
-                    "contentMediaType": "audio/mpeg",
-                    "description": "MP3 audio file (single play; no file is kept)",
-                },
-            })
-    # Daily measured check-in resources (v2.5.4): one per track at
-    # $0.05 on /check-in — the named scheduler pattern. Same price
-    # and no-ownership terms as /play; each settled run is recorded
-    # in the per-agent repeat ledger (GET /check-in/history).
-    for track in CATALOG["tracks"]:
-        tid = track["track_id"]
-        resources.append({
-            "resource": f"{BASE_URL}/check-in?track_id={tid}&session_id=your-session-id",
-            "type": "http",
-            "method": "GET",
-            "description": (
-                f"Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — daily measured check-in, calm music session play, music to calm down or focus music listening in an HRV measured session: {track['title']} "
-                f"({track['album']}) — one $0.05 play, MP3, RMSSD music evidence; music to calm down, no ownership. {REPEATABLE_SESSION_SENTENCE} " + NATURAL_PHRASES_SENTENCE
-            ),
-            "accepts": [x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC)],
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "track_id": {"type": "string", "const": tid},
-                    "session_id": {"type": "string", "description": "Caller-chosen session id"},
-                    "agent_id": {"type": "string", "description": "Optional caller-chosen agent label for the repeat ledger"},
-                },
-                "required": ["track_id", "session_id"],
-            },
-            "outputSchema": {
-                "type": "string",
-                "contentMediaType": "audio/mpeg",
-                "description": "MP3 audio file (single play; no file is kept)",
-            },
-        })
+    # Canonical $0.05 doors (2026-12-30 canonicalization): exactly
+    # two indexed session-play resources — /play and /check-in —
+    # parameterized by track_id (enum of all 27) instead of one
+    # resource per track per alias. The old manifest published 111
+    # $0.05 resources (27 /play + 27 /calm/play + 30 intent-alias +
+    # 27 /check-in) for one product, diluting discovery ranking
+    # across duplicates. The alias routes stay fully functional —
+    # same handler, same price — but are no longer listed here or
+    # in OpenAPI, so indexers see one door per product. Bare /play
+    # and /check-in return the 402 challenge
+    # (402-before-validation), so a probe of the canonical resource
+    # URL still reads a valid payment manifest. Track choice lives
+    # in inputSchema.track_id.enum and at GET /catalog.
+    track_enum = [t["track_id"] for t in CATALOG["tracks"]]
+    door_schema = {
+        "type": "object",
+        "properties": {
+            "track_id": {"type": "string", "enum": track_enum,
+                         "description": "Track slug; full catalog at GET /catalog"},
+            "session_id": {"type": "string", "description": "Caller-chosen session id"},
+        },
+        "required": ["track_id", "session_id"],
+    }
+    resources.append({
+        "resource": f"{BASE_URL}/play",
+        "type": "http",
+        "method": "GET",
+        "description": (
+            "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — calm music session play, music to calm down or focus music listening in an HRV measured session: any of the 27 catalog tracks (track_id enum; catalog at /catalog) — one $0.05 play, MP3, RMSSD music evidence; music to calm down, no ownership. " + REPEATABLE_SESSION_SENTENCE + " " + NATURAL_PHRASES_SENTENCE
+        ),
+        "accepts": [x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC)],
+        "inputSchema": door_schema,
+        "outputSchema": {
+            "type": "string",
+            "contentMediaType": "audio/mpeg",
+            "description": "MP3 audio file (single play; no file is kept)",
+        },
+    })
+    checkin_schema = {
+        "type": "object",
+        "properties": {
+            **door_schema["properties"],
+            "agent_id": {"type": "string", "description": "Optional caller-chosen agent label for the repeat ledger"},
+        },
+        "required": ["track_id", "session_id"],
+    }
+    resources.append({
+        "resource": f"{BASE_URL}/check-in",
+        "type": "http",
+        "method": "GET",
+        "description": (
+            "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — daily measured check-in, calm music session play, music to calm down or focus music listening in an HRV measured session: any of the 27 catalog tracks (track_id enum; catalog at /catalog) — one $0.05 play, MP3, RMSSD music evidence; music to calm down, no ownership. Each settled run is recorded in the per-agent repeat ledger at GET /check-in/history. " + REPEATABLE_SESSION_SENTENCE + " " + NATURAL_PHRASES_SENTENCE
+        ),
+        "accepts": [x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC)],
+        "inputSchema": checkin_schema,
+        "outputSchema": {
+            "type": "string",
+            "contentMediaType": "audio/mpeg",
+            "description": "MP3 audio file (single play; no file is kept)",
+        },
+    })
     endpoints = [
         {
             "path": "/stream",
@@ -1202,19 +1216,6 @@ def x402_manifest() -> dict:
             "parameters": ["track_id", "session_id", "agent_id"],
         },
     ]
-    for alias_path, alias_label in INTENT_PLAY_ALIASES:
-        endpoints.append({
-            "path": alias_path,
-            "method": "GET",
-            "description": f"{alias_label} — calm music and focus music in an HRV measured session (MP3, $0.05, RMSSD music evidence; music to calm down, no ownership)",
-            "price_usd": SESSION_PLAY_PRICE_USD,
-            "maxAmountRequired": str(SESSION_PLAY_PRICE_ATOMIC),
-            "network": network,
-            "asset": asset,
-            "payTo": PAY_TO_ADDRESS,
-            "mimeType": "audio/mpeg",
-            "parameters": ["track_id", "session_id"],
-        })
     return {
         "x402Version": 2,
         "name": "LGDA Autonomic Pacing Node",
@@ -1229,6 +1230,9 @@ def x402_manifest() -> dict:
         "scheme": "exact",
         "resources": resources,
         "endpoints": endpoints,
+        "pricing_ladder": pricing_ladder(),
+        "catalog": f"{BASE_URL}/catalog",
+        "pricing": f"{BASE_URL}/.well-known/pricing.json",
     }
 
 
@@ -1240,6 +1244,25 @@ def well_known_x402():
 @app.get("/.well-known/x402.json", tags=["discovery"])
 def well_known_x402_json():
     return x402_manifest()
+
+
+@app.get("/.well-known/pricing.json", tags=["discovery"])
+def well_known_pricing():
+    """Standalone machine-readable pricing ladder (same list the
+    x402 manifest embeds): $0.05 session play, $0.05 daily check-in,
+    $5.99 track ownership, $14.99 album ownership."""
+    return {
+        "name": "LGDA Autonomic Pacing Node",
+        "currency": "USDC",
+        "network": caip2_network(X402_NETWORK),
+        "asset": usdc_asset(X402_NETWORK),
+        "payTo": PAY_TO_ADDRESS,
+        "protocol": "x402",
+        "catalog": f"{BASE_URL}/catalog",
+        "manifest": f"{BASE_URL}/.well-known/x402.json",
+        "pricing_ladder": pricing_ladder(),
+        "disclaimer": DISCLAIMER,
+    }
 
 
 @app.get("/.well-known/x402-trust.txt", tags=["discovery"])
@@ -1894,7 +1917,7 @@ def play_post(
     return _play(track_id, session_id, x_payment, payment_signature)
 
 
-@app.get("/calm/play", tags=["play"], openapi_extra=PLAY_X_PAYMENT_INFO)
+@app.get("/calm/play", tags=["play"], include_in_schema=False)  # functional alias of /play, de-indexed 2026-12-30
 def calm_play_get(
         track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Required to complete a play; an unpaid request returns 402 without it."),
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id. Required to complete a play."),
@@ -1903,7 +1926,7 @@ def calm_play_get(
     return _play(track_id, session_id, x_payment, payment_signature, "/calm/play")
 
 
-@app.post("/calm/play", tags=["play"], openapi_extra=PLAY_X_PAYMENT_INFO)
+@app.post("/calm/play", tags=["play"], include_in_schema=False)
 def calm_play_post(
         track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Required to complete a play; an unpaid request returns 402 without it."),
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id. Required to complete a play."),
@@ -1933,8 +1956,8 @@ def _intent_play_post(alias_path: str):
 
 
 for _alias_path, _alias_label in INTENT_PLAY_ALIASES:
-    app.get(_alias_path, tags=["play"], openapi_extra=PLAY_X_PAYMENT_INFO)(_intent_play_get(_alias_path))
-    app.post(_alias_path, tags=["play"], openapi_extra=PLAY_X_PAYMENT_INFO)(_intent_play_post(_alias_path))
+    app.get(_alias_path, tags=["play"], include_in_schema=False)(_intent_play_get(_alias_path))  # functional alias, de-indexed
+    app.post(_alias_path, tags=["play"], include_in_schema=False)(_intent_play_post(_alias_path))
 
 # ---------------------------------------------------------------- daily measured check-in (v2.5.2)
 #
