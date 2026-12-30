@@ -115,7 +115,7 @@ def test_agent_card():
     assert card["name"] == "LGDA Agent"
     assert card["provider"]["organization"] == "LGDA Technologies"
     ids = {s["id"] for s in card["skills"]}
-    assert ids == {"state-session", "daily-check-in", "ownership-purchase", "cohort-proof", "pilot-scope", "receipt-verification"}
+    assert ids == {"state-session", "daily-check-in", "ownership-purchase", "cohort-proof", "pilot-scope", "receipt-verification", "evidence-packet"}
     prices = {s["id"]: s.get("pricing", {}) for s in card["skills"]}
     assert prices["state-session"]["amount"] == "0.05"
     assert prices["ownership-purchase"]["track"] == "5.99"
