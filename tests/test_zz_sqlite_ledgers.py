@@ -1,4 +1,4 @@
-"""v2.5.8 bottleneck fix: SQLite ledgers, bulk register/work,
+"""v2.5.9 bottleneck fix: SQLite ledgers, bulk register/work,
 legacy JSON migration, caps/receipts unchanged."""
 import json
 import os

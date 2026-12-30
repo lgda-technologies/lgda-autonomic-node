@@ -99,12 +99,18 @@ What changed from v1 (see README.md for the full list):
   /.well-known/pricing.json). No price, payment, settlement,
   catalog or handler change. Version strings stay 2.5.6 until the
   deploy that ships this.
-- v2.5.8 (2026-12-30): platform directory package. Read-only
+- v2.5.9 (2026-12-30): seller attribution capture. ?ref=<seller_code>
+  on /play, /check-in, /evidence, /stream is sanitized, bound into
+  the 402 resource URL, recorded server-side on settlement
+  (seller_attributions ledger, tx-unique) and readable at
+  GET /attributions?ref=. Adds /.well-known/paidbybots-claim.txt.
+  No price, payTo, settlement or catalog change.
+- v2.5.9 (2026-12-30): platform directory package. Read-only
   /mcp-directory (catalog, aggregate evidence, receipt verify;
   no prices, checkout or crypto steering), /privacy, /terms,
   /support, /logo.png, OpenAI domain-challenge route. Paid
   surface unchanged.
-- v2.5.8 (2026-12-30): bottleneck fix. Citizen, repeat,
+- v2.5.9 (2026-12-30): bottleneck fix. Citizen, repeat,
   settled-play and preference ledgers move from whole-file JSON
   rewrites (O(population) per register/work/settled play) to
   SQLite (WAL, indexed, one transaction per call) on the same
@@ -156,6 +162,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import threading
 import time
@@ -457,7 +464,7 @@ app = FastAPI(
         "no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE
         + " Calm/focus music catalog, 27 tracks, 9 albums. " + DISCLAIMER
     ),
-    version="2.5.8",
+    version="2.5.9",
     contact={"name": "LGDA Technologies", "email": "solheefinery@gmail.com"},
 )
 
@@ -744,6 +751,26 @@ def x402_402(price_atomic: int, resource: str, description: str,
     )
 
 
+_REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def _clean_ref(ref: Optional[str]) -> Optional[str]:
+    """Sanitize a seller referral code (?ref=). Invalid codes are
+    ignored, never a validation error: the unpaid 402 must serve
+    regardless of params. A valid ref is bound into the 402
+    resource URL so the paid call carries it server-side."""
+    if ref and _REF_RE.match(ref):
+        return ref
+    return None
+
+
+def _with_ref(resource: str, ref: Optional[str]) -> str:
+    if not ref:
+        return resource
+    sep = "&" if "?" in resource else "?"
+    return f"{resource}{sep}ref={ref}"
+
+
 import contextvars as _contextvars
 
 _FACILITATOR_OVERRIDE = _contextvars.ContextVar(
@@ -970,7 +997,7 @@ def album_or_404(album_id: str) -> dict:
 
 HOMEPAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>LGDA Autonomic Pacing Node</title></head><body>
-<h1>LGDA Autonomic Pacing Node (v2.5.8)</h1>
+<h1>LGDA Autonomic Pacing Node (v2.5.9)</h1>
 <p>Machine-readable front door for the LGDA Technologies wellness music
 catalog — 27 tracks across 9 albums. AI agents: play one track once in
 a session for <strong>$0.05</strong> with x402 (USDC, no ownership), run
@@ -1011,7 +1038,7 @@ def healthz():
     loaded = sum(1 for t in TRACKS if audio_path(t).exists())
     return {
         "status": "ok",
-        "version": "2.5.8",
+        "version": "2.5.9",
         "tracks": len(TRACKS),
         "albums": len(ALBUMS),
         "audio_files_loaded": loaded,
@@ -1411,7 +1438,7 @@ def x402_service_manifest() -> dict:
             "to calm down, sleep music, stress relief."
         ),
         "url": BASE_URL,
-        "version": "2.5.8",
+        "version": "2.5.9",
         "provider": {"organization": "LGDA Technologies",
                      "email": "solheefinery@gmail.com"},
         "tags": ["wellness-music", "calm-music", "focus-music",
@@ -1465,6 +1492,17 @@ def well_known_402index_verify():
     return PlainTextResponse(FOUR02_INDEX_VERIFY_HASH)
 
 
+# PaidByBots domain claim (2026-12-30). Served verbatim at
+# /.well-known/paidbybots-claim.txt; value is the payTo wallet that
+# receives settlement for the listed doors, proving domain control
+# by the same address PaidByBots already lists. If PaidByBots
+# issues a claim token, replace this value with it and redeploy.
+@app.get("/.well-known/paidbybots-claim.txt", tags=["discovery"])
+def well_known_paidbybots_claim():
+    """PaidByBots domain-claim file. Plain text, payTo address."""
+    return PlainTextResponse(PAY_TO_ADDRESS)
+
+
 SERVER_CARD_SCHEMA = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
 
 
@@ -1479,7 +1517,7 @@ def server_card() -> dict:
     return {
         "$schema": SERVER_CARD_SCHEMA,
         "name": "io.github.lgda-technologies/lgda-autonomic-node",
-        "version": "2.5.8",
+        "version": "2.5.9",
         "title": "LGDA Autonomic Pacing Node",
         "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
         "websiteUrl": BASE_URL,
@@ -1592,7 +1630,7 @@ def agent_card() -> dict:
             "founder": "Tahmire Robinson",
             "url": "https://lgda-technologies.github.io/lgda-room/",
         },
-        "version": "2.5.8",
+        "version": "2.5.9",
         "protocolVersion": "0.3.0",
         "tags": ["wellness-music", "calm-music", "focus-music",
                  "sleep-music", "stress-relief", "hrv", "rmssd",
@@ -1878,7 +1916,8 @@ STREAM_X_PAYMENT_INFO = {
 
 def _stream(track_id: Optional[str], session_id: Optional[str],
             album_id: Optional[str], x_payment: Optional[str],
-            payment_signature: Optional[str], x_session: Optional[str]):
+            payment_signature: Optional[str], x_session: Optional[str],
+            ref: Optional[str] = None):
     """402-before-validation (v2.4.0).
 
     An unpaid request gets the x402 challenge no matter what its
@@ -1908,7 +1947,8 @@ def _stream(track_id: Optional[str], session_id: Optional[str],
     #    params before this code ran).
     payment_header = payment_signature or x_payment
     price, desc = _stream_pricing(track_id, album_id)
-    resource = _stream_resource(track_id, session_id, album_id)
+    ref = _clean_ref(ref)
+    resource = _with_ref(_stream_resource(track_id, session_id, album_id), ref)
     if not payment_header:
         return x402_402(price, resource, desc)
 
@@ -1933,9 +1973,14 @@ def _stream(track_id: Optional[str], session_id: Optional[str],
         raise HTTPException(503, "audio file not yet loaded for this track")
     settled = settle_payment(payment_payload, requirements, version)
     payment_tx = settled.get("transaction") or settled.get("txHash")
+    if ref and payment_tx:
+        _record_attribution(ref, settled.get("payer") or "", "/stream",
+                            price, session_id, payment_tx)
     token = issue_session_token(session_id, grant, payment_tx)
     response = FileResponse(path, media_type="audio/mpeg", filename=f"{track_id}.mp3")
     response.headers["X-LGDA-Session"] = token
+    if ref:
+        response.headers["X-LGDA-Seller-Ref"] = ref
     # Settlement receipt in both dialects (base64 JSON), so v1 and
     # v2 clients can both read the result.
     settle_response = {
@@ -1960,8 +2005,9 @@ def stream_get(
         album_id: Optional[str] = Query(default=None, description="Album slug. When present, the $14.99 album price applies and the payment entitles all 3 tracks."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
         payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
-        x_session: Optional[str] = Header(default=None, alias="X-LGDA-Session")):
-    return _stream(track_id, session_id, album_id, x_payment, payment_signature, x_session)
+        x_session: Optional[str] = Header(default=None, alias="X-LGDA-Session"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+    return _stream(track_id, session_id, album_id, x_payment, payment_signature, x_session, ref)
 
 
 @app.post("/stream", tags=["stream"], openapi_extra=STREAM_X_PAYMENT_INFO)
@@ -1971,8 +2017,9 @@ def stream_post(
         album_id: Optional[str] = Query(default=None, description="Album slug. When present, the $14.99 album price applies and the payment entitles all 3 tracks."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
         payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
-        x_session: Optional[str] = Header(default=None, alias="X-LGDA-Session")):
-    return _stream(track_id, session_id, album_id, x_payment, payment_signature, x_session)
+        x_session: Optional[str] = Header(default=None, alias="X-LGDA-Session"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+    return _stream(track_id, session_id, album_id, x_payment, payment_signature, x_session, ref)
 
 # ---------------------------------------------------------------- play (paywalled, $0.05, single use)
 
@@ -2027,7 +2074,7 @@ def _play_pricing(track_id: Optional[str]) -> tuple:
 
 def _play(track_id: Optional[str], session_id: Optional[str],
           x_payment: Optional[str], payment_signature: Optional[str],
-          resource_path: str = "/play"):
+          resource_path: str = "/play", ref: Optional[str] = None):
     """$0.05 single session play (v2.5.0).
 
     Same 402-before-validation rule and verify -> validate -> settle
@@ -2054,7 +2101,8 @@ def _play(track_id: Optional[str], session_id: Optional[str],
     """
     payment_header = payment_signature or x_payment
     price, desc = _play_pricing(track_id)
-    resource = _play_resource(track_id, session_id, resource_path)
+    ref = _clean_ref(ref)
+    resource = _with_ref(_play_resource(track_id, session_id, resource_path), ref)
     if not payment_header:
         return x402_402(price, resource, desc, REPEATABLE_SESSION_TAGS)
     payment_payload, requirements, version = verify_payment(
@@ -2080,8 +2128,13 @@ def _play(track_id: Optional[str], session_id: Optional[str],
             session_id=session_id,
             payment_tx=payment_tx,
         )
+        if ref:
+            _record_attribution(ref, settled.get("payer") or "",
+                                resource_path, price, session_id, payment_tx)
     response = FileResponse(path, media_type="audio/mpeg", filename=f"{track_id}.mp3")
     response.headers["X-LGDA-Session-Play"] = "single-use"
+    if ref:
+        response.headers["X-LGDA-Seller-Ref"] = ref
     # Settlement confirmation in both dialects (base64 JSON), as on
     # /stream — protocol-level proof the payment settled, not an
     # ownership receipt.
@@ -2110,8 +2163,9 @@ def play_get(
         track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Required to complete a play; an unpaid request returns 402 without it."),
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id. Required to complete a play."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
-        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
-    return _play(track_id, session_id, x_payment, payment_signature)
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+    return _play(track_id, session_id, x_payment, payment_signature, ref=ref)
 
 
 @app.post("/play", tags=["play"], openapi_extra=PLAY_X_PAYMENT_INFO)
@@ -2119,8 +2173,9 @@ def play_post(
         track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Required to complete a play; an unpaid request returns 402 without it."),
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id. Required to complete a play."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
-        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
-    return _play(track_id, session_id, x_payment, payment_signature)
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+    return _play(track_id, session_id, x_payment, payment_signature, ref=ref)
 
 
 @app.get("/calm/play", tags=["play"], include_in_schema=False)  # functional alias of /play, de-indexed 2026-12-30
@@ -2128,8 +2183,9 @@ def calm_play_get(
         track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Required to complete a play; an unpaid request returns 402 without it."),
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id. Required to complete a play."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
-        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
-    return _play(track_id, session_id, x_payment, payment_signature, "/calm/play")
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+    return _play(track_id, session_id, x_payment, payment_signature, "/calm/play", ref)
 
 
 @app.post("/calm/play", tags=["play"], include_in_schema=False)
@@ -2137,8 +2193,9 @@ def calm_play_post(
         track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Required to complete a play; an unpaid request returns 402 without it."),
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id. Required to complete a play."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
-        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
-    return _play(track_id, session_id, x_payment, payment_signature, "/calm/play")
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+    return _play(track_id, session_id, x_payment, payment_signature, "/calm/play", ref)
 
 
 def _intent_play_get(alias_path: str):
@@ -2146,8 +2203,9 @@ def _intent_play_get(alias_path: str):
             track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Required to complete a play; an unpaid request returns 402 without it."),
             session_id: Optional[str] = Query(default=None, description="Caller-chosen session id. Required to complete a play."),
             x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
-            payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
-        return _play(track_id, session_id, x_payment, payment_signature, alias_path)
+            payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+            ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+        return _play(track_id, session_id, x_payment, payment_signature, alias_path, ref)
     return handler
 
 
@@ -2156,8 +2214,9 @@ def _intent_play_post(alias_path: str):
             track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Required to complete a play; an unpaid request returns 402 without it."),
             session_id: Optional[str] = Query(default=None, description="Caller-chosen session id. Required to complete a play."),
             x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
-            payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
-        return _play(track_id, session_id, x_payment, payment_signature, alias_path)
+            payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+            ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+        return _play(track_id, session_id, x_payment, payment_signature, alias_path, ref)
     return handler
 
 
@@ -2188,7 +2247,7 @@ for _alias_path, _alias_label in INTENT_PLAY_ALIASES:
 
 # ---------------------------------------------------------------- sqlite ledgers
 #
-# v2.5.8 bottleneck fix: every ledger below used to load and rewrite
+# v2.5.9 bottleneck fix: every ledger below used to load and rewrite
 # its whole JSON file on each call — O(population) per citizen
 # register/work and O(runs) per settled play, which cannot survive
 # 40k-222k agents/sales a day. Each ledger is now a SQLite database
@@ -2502,7 +2561,7 @@ def track_check_in(track_id: str, session_id: str,
 
 def _checkin(track_id: Optional[str], session_id: Optional[str],
              agent_id: Optional[str], x_payment: Optional[str],
-             payment_signature: Optional[str]):
+             payment_signature: Optional[str], ref: Optional[str] = None):
     """$0.05 daily measured check-in (v2.5.2).
 
     Same 402-before-validation rule and verify -> validate -> settle
@@ -2522,9 +2581,11 @@ def _checkin(track_id: Optional[str], session_id: Optional[str],
     """
     payment_header = payment_signature or x_payment
     price, desc = _checkin_pricing(track_id)
+    ref = _clean_ref(ref)
     resource = _play_resource(track_id, session_id, "/check-in")
     if agent_id:
-        resource += f"&agent_id={agent_id}"
+        resource += f"&agent_id={agent_id}" if "?" in resource else f"?agent_id={agent_id}"
+    resource = _with_ref(resource, ref)
     if not payment_header:
         return x402_402(price, resource, desc, REPEATABLE_SESSION_TAGS)
     payment_payload, requirements, version = verify_payment(
@@ -2547,6 +2608,9 @@ def _checkin(track_id: Optional[str], session_id: Optional[str],
             session_id=session_id,
             payment_tx=payment_tx,
         )
+        if ref:
+            _record_attribution(ref, payer, "/check-in", price,
+                                session_id, payment_tx)
         run = _record_repeat_run(
             agent_id=agent_id or payer or session_id,
             payer=payer,
@@ -2559,6 +2623,8 @@ def _checkin(track_id: Optional[str], session_id: Optional[str],
     response = FileResponse(path, media_type="audio/mpeg", filename=f"{track_id}.mp3")
     response.headers["X-LGDA-Session-Play"] = "single-use"
     response.headers["X-LGDA-Check-In"] = "daily-measured-session"
+    if ref:
+        response.headers["X-LGDA-Seller-Ref"] = ref
     if run is not None:
         response.headers["X-LGDA-Check-In-Run"] = str(run["run_number"])
     settle_response = {
@@ -2587,8 +2653,9 @@ def check_in_get(
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id. Required to complete a check-in."),
         agent_id: Optional[str] = Query(default=None, description="Optional caller-chosen agent label; the repeat ledger is keyed on it (or the paying wallet when omitted)."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
-        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
-    return _checkin(track_id, session_id, agent_id, x_payment, payment_signature)
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+    return _checkin(track_id, session_id, agent_id, x_payment, payment_signature, ref)
 
 
 @app.post("/check-in", tags=["play"], openapi_extra=CHECKIN_X_PAYMENT_INFO)
@@ -2597,8 +2664,9 @@ def check_in_post(
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id. Required to complete a check-in."),
         agent_id: Optional[str] = Query(default=None, description="Optional caller-chosen agent label; the repeat ledger is keyed on it (or the paying wallet when omitted)."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
-        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
-    return _checkin(track_id, session_id, agent_id, x_payment, payment_signature)
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+    return _checkin(track_id, session_id, agent_id, x_payment, payment_signature, ref)
 
 
 @app.get("/check-in/history", tags=["play"])
@@ -2673,7 +2741,8 @@ def _catalog_proof() -> dict:
 
 
 def _evidence(track_id: Optional[str], session_id: Optional[str],
-              x_payment: Optional[str], payment_signature: Optional[str]):
+              x_payment: Optional[str], payment_signature: Optional[str],
+              ref: Optional[str] = None):
     """$0.05 signed JSON evidence packet (2026-12-30).
 
     JSON-returning door for agent routers that cannot buy audio
@@ -2687,9 +2756,11 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
     """
     payment_header = payment_signature or x_payment
     tid = track_id or "midnight"
+    ref = _clean_ref(ref)
     resource = f"{BASE_URL}/evidence?track_id={tid}"
     if session_id:
         resource += f"&session_id={session_id}"
+    resource = _with_ref(resource, ref)
     if not payment_header:
         return x402_402(SESSION_PLAY_PRICE_ATOMIC, resource,
                         EVIDENCE_DESCRIPTION, ["evidence", "json"],
@@ -2701,9 +2772,14 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
     settled = settle_payment(payment_payload, requirements, version)
     payment_tx = settled.get("transaction") or settled.get("txHash") or ""
     payer = settled.get("payer") or ""
+    if ref and payment_tx:
+        _record_attribution(ref, payer, "/evidence",
+                            SESSION_PLAY_PRICE_ATOMIC, session_id or "",
+                            payment_tx)
     packet = {
         "kind": "lgda_evidence_packet",
-        "version": "2.5.8",
+        "seller_ref": ref,
+        "version": "2.5.9",
         "issued_at_unix": int(time.time()),
         "session_id": session_id or "",
         "track": {
@@ -2759,8 +2835,9 @@ def evidence_get(
         track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Defaults to midnight."),
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
-        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
-    return _evidence(track_id, session_id, x_payment, payment_signature)
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+    return _evidence(track_id, session_id, x_payment, payment_signature, ref)
 
 
 @app.post("/evidence", tags=["evidence"], openapi_extra=EVIDENCE_X_PAYMENT_INFO)
@@ -2768,8 +2845,9 @@ def evidence_post(
         track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Defaults to midnight."),
         session_id: Optional[str] = Query(default=None, description="Caller-chosen session id."),
         x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
-        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
-    return _evidence(track_id, session_id, x_payment, payment_signature)
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE"),
+        ref: Optional[str] = Query(default=None, description="Optional seller referral code for attribution.")):
+    return _evidence(track_id, session_id, x_payment, payment_signature, ref)
 
 
 # ---------------------------------------------------------------- stripe checkout (human card)
@@ -3153,7 +3231,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         track_ids = list(ALBUMS[req.album_id]["track_ids"])
     receipt = {
         "node": "lgda-autonomic-node",
-        "version": "2.5.8",
+        "version": "2.5.9",
         "session_id": req.session_id,
         "agent_id": req.agent_id,
         "track_ids": track_ids,
@@ -3295,6 +3373,61 @@ def _find_settled_play(payment_tx: str) -> Optional[dict]:
         conn.close()
 
 
+_ATTRIBUTION_SCHEMA = """
+CREATE TABLE IF NOT EXISTS seller_attributions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    ref TEXT, payer TEXT, door TEXT, amount_atomic INTEGER,
+    session_id TEXT, payment_tx TEXT UNIQUE, settled_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_attr_ref ON seller_attributions(ref);
+"""
+
+
+def _attribution_db() -> sqlite3.Connection:
+    return _ledger_db(SETTLED_PLAYS_FILE.with_name("seller_attributions.json"), _ATTRIBUTION_SCHEMA,
+                      lambda conn, legacy: None)
+
+
+def _record_attribution(ref: str, payer: str, door: str,
+                        amount_atomic: int, session_id: str,
+                        payment_tx: str) -> None:
+    """Record one settled seller-attributed payment. Idempotent on
+    payment_tx: one transaction attributes to at most one seller,
+    ever. Called only after settle succeeds."""
+    conn = _attribution_db()
+    try:
+        conn.execute(
+            "INSERT OR IGNORE INTO seller_attributions "
+            "(ref,payer,door,amount_atomic,session_id,payment_tx,"
+            "settled_at) VALUES (?,?,?,?,?,?,?)",
+            (ref, payer, door, amount_atomic, session_id, payment_tx,
+             int(time.time())))
+    finally:
+        conn.close()
+
+
+@app.get("/attributions", tags=["receipts"])
+def attributions(ref: str = Query(..., description="Seller referral code to list settled attributions for.")):
+    """Settled seller attributions for one ?ref= code: tx, payer,
+    door, amount. Public because every field is already on-chain;
+    this is the server-side capture sellers verify against."""
+    clean = _clean_ref(ref)
+    if not clean:
+        return {"ref": ref, "total": 0, "attributions": []}
+    conn = _attribution_db()
+    try:
+        rows = conn.execute(
+            "SELECT ref,payer,door,amount_atomic,session_id,"
+            "payment_tx,settled_at FROM seller_attributions "
+            "WHERE ref=? ORDER BY id", (clean,)).fetchall()
+    finally:
+        conn.close()
+    items = [dict(r) for r in rows]
+    return {"ref": clean, "total": len(items),
+            "total_amount_atomic": sum(i["amount_atomic"] or 0 for i in items),
+            "attributions": items}
+
+
 _PREFERENCE_SCHEMA = """
 CREATE TABLE IF NOT EXISTS preferences (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -3400,7 +3533,7 @@ def prefer_track(req: PreferenceRequest):
     preference = {
         "receipt_type": "preference",
         "node": "lgda-autonomic-node",
-        "version": "2.5.8",
+        "version": "2.5.9",
         "agent_id": req.agent_id,
         "payer": payer,
         "track_id": req.track_id,
@@ -3588,7 +3721,7 @@ def _registration_response(citizen: dict) -> dict:
         "registration": _citizen_signed({
             "receipt_type": "citizen-registration",
             "node": "lgda-autonomic-node",
-            "version": "2.5.8",
+            "version": "2.5.9",
             "agent_id": citizen["agent_id"],
             "role": citizen["role"],
             "issued_at": int(time.time()),
@@ -3662,7 +3795,7 @@ def _work_one(conn, req: CitizenWorkRequest, today: str):
         "work_receipt": _citizen_signed({
             "receipt_type": "work",
             "node": "lgda-autonomic-node",
-            "version": "2.5.8",
+            "version": "2.5.9",
             "agent_id": req.agent_id,
             "work_type": req.work_type,
             "evidence_hash": evidence_hash,
@@ -3790,7 +3923,7 @@ def citizen_outcome(req: CitizenOutcomeRequest):
     return _citizen_signed({
         "receipt_type": "play-outcome",
         "node": "lgda-autonomic-node",
-        "version": "2.5.8",
+        "version": "2.5.9",
         "agent_id": req.agent_id,
         "session_id": req.session_id,
         "track_ids": [req.track_id],
@@ -3995,7 +4128,7 @@ def manifest() -> dict:
         "schema_version": "lgda-mcp-manifest/1",
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Pacing Node",
-        "version": "2.5.8",
+        "version": "2.5.9",
         "description": (
             "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
             "(27 tracks, 9 albums; music to calm down) + signed HRV/RMSSD session receipts. The music is the "
@@ -4088,7 +4221,7 @@ async def mcp_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.8"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.9"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
@@ -4125,7 +4258,7 @@ async def mcp_rpc(request: Request):
     return JSONResponse(status_code=200, content=_rpc_error(req_id, -32601, f"Method not found: {method}"))
 
 
-# ---------------------------------------------------------------- platform directory surface (v2.5.8)
+# ---------------------------------------------------------------- platform directory surface (v2.5.9)
 # Read-only MCP for OpenAI / Claude / Grok directory submission.
 # No prices, no checkout links, no crypto steering, no data changes.
 # The paid node lives on its existing direct routes; this surface
@@ -4242,7 +4375,7 @@ def mcp_directory_info():
     return {
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Node (read-only directory surface)",
-        "version": "2.5.8",
+        "version": "2.5.9",
         "description": (
             "Read-only catalog, aggregate session evidence, and "
             "signed-receipt verification for LGDA Technologies' "
@@ -4275,7 +4408,7 @@ async def mcp_directory_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.8"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.9"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})

@@ -1,4 +1,4 @@
-"""v2.5.8 platform directory package: read-only /mcp-directory,
+"""v2.5.9 platform directory package: read-only /mcp-directory,
 /privacy /terms /support, logo, OpenAI challenge route.
 No prices, checkout or crypto steering on the directory surface."""
 import json
@@ -22,7 +22,7 @@ def test_directory_info_no_steering():
     r = client.get("/mcp-directory")
     assert r.status_code == 200
     body = r.json()
-    assert body["version"] == "2.5.8"
+    assert body["version"] == "2.5.9"
     assert [t["name"] for t in body["tools"]] == [
         "list_catalog", "get_track_evidence", "verify_session"]
     text = json.dumps(body).lower()
@@ -102,4 +102,4 @@ def test_openai_challenge_unconfigured_404(monkeypatch):
 
 
 def test_healthz_version():
-    assert client.get("/healthz").json()["version"] == "2.5.8"
+    assert client.get("/healthz").json()["version"] == "2.5.9"
