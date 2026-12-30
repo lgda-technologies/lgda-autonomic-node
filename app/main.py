@@ -553,7 +553,7 @@ def eip712_domain_name(network: str) -> str:
         raise HTTPException(500, f"Unsupported X402_NETWORK: {network}")
 
 
-def x402_accepts(price_atomic: int, resource: str, description: str) -> dict:
+def x402_accepts(price_atomic: int, resource: str, description: str, mime_type: str = "audio/mpeg") -> dict:
     """v1 PaymentRequirements (kept for v1 clients)."""
     return {
         "scheme": "exact",
@@ -561,7 +561,7 @@ def x402_accepts(price_atomic: int, resource: str, description: str) -> dict:
         "maxAmountRequired": str(price_atomic),
         "resource": resource,
         "description": description,
-        "mimeType": "audio/mpeg",
+        "mimeType": mime_type,
         "payTo": PAY_TO_ADDRESS,
         "maxTimeoutSeconds": 120,
         "asset": usdc_asset(X402_NETWORK),
@@ -584,7 +584,7 @@ def x402_accepts_v2(price_atomic: int) -> dict:
     }
 
 
-def bazaar_extension(resource: str) -> dict:
+def bazaar_extension(resource: str, mime_type: str = "audio/mpeg") -> dict:
     """x402 v2 `bazaar` discovery extension for a paywalled endpoint
     (/stream or /play).
 
@@ -608,6 +608,8 @@ def bazaar_extension(resource: str) -> dict:
         query_params["track_id"] = "midnight"
     if "album_id" in params:
         query_params["album_id"] = params["album_id"][0]
+    if urlparse(resource).path == "/evidence":
+        query_params.setdefault("track_id", "midnight")
     query_params["session_id"] = params.get("session_id", ["your-session-id"])[0]
     return {
         "info": {
@@ -616,14 +618,25 @@ def bazaar_extension(resource: str) -> dict:
                 "method": "GET",
                 "queryParams": query_params,
             },
-            "output": {
-                "type": "binary",
-                "format": "audio/mpeg",
-                "example": {
-                    "contentType": "audio/mpeg",
-                    "description": "MP3 audio bytes of a finished human-recorded song (wellness music) — one $0.05 play, no account, no prompt, no wait, signed receipt, HRV/RMSSD",
-                },
-            },
+            "output": (
+                {
+                    "type": "json",
+                    "format": "application/json",
+                    "example": {
+                        "contentType": "application/json",
+                        "description": "Signed JSON evidence packet: track evidence, catalog, pricing, payment receipt",
+                    },
+                }
+                if mime_type == "application/json"
+                else {
+                    "type": "binary",
+                    "format": "audio/mpeg",
+                    "example": {
+                        "contentType": "audio/mpeg",
+                        "description": "MP3 audio bytes of a finished human-recorded song (wellness music) — one $0.05 play, no account, no prompt, no wait, signed receipt, HRV/RMSSD",
+                    },
+                }
+            ),
         },
         "schema": {
             "$schema": "https://json-schema.org/draft/2020-12/schema",
@@ -662,7 +675,8 @@ def bazaar_extension(resource: str) -> dict:
 
 
 def x402_payment_required_v2(price_atomic: int, resource: str, description: str,
-                             extra_tags: Optional[list] = None) -> dict:
+                             extra_tags: Optional[list] = None,
+                             mime_type: str = "audio/mpeg") -> dict:
     """v2 PaymentRequired object (goes in the PAYMENT-REQUIRED header)."""
     tags = ["music", "wellness", "wellness-music", "hrv", "hrv-measured-session", "rmssd", "calm-music", "focus-music"]
     if extra_tags:
@@ -673,18 +687,19 @@ def x402_payment_required_v2(price_atomic: int, resource: str, description: str,
         "resource": {
             "url": resource,
             "description": description,
-            "mimeType": "audio/mpeg",
+            "mimeType": mime_type,
             "serviceName": "LGDA Music",
             "tags": tags,
             "iconUrl": f"{BASE_URL}/favicon.ico",
         },
         "accepts": [x402_accepts_v2(price_atomic)],
-        "extensions": {"bazaar": bazaar_extension(resource)},
+        "extensions": {"bazaar": bazaar_extension(resource, mime_type)},
     }
 
 
 def x402_402(price_atomic: int, resource: str, description: str,
-             extra_tags: Optional[list] = None) -> JSONResponse:
+             extra_tags: Optional[list] = None,
+             mime_type: str = "audio/mpeg") -> JSONResponse:
     """Dual-serve 402: canonical v2 PaymentRequired in the
     PAYMENT-REQUIRED header (base64 JSON), v1 object in the body.
     v2 clients read the header and ignore the body; v1 clients
@@ -695,12 +710,12 @@ def x402_402(price_atomic: int, resource: str, description: str,
         content={
             "x402Version": 1,
             "error": "X-PAYMENT header is required",
-            "accepts": [x402_accepts(price_atomic, resource, description)],
+            "accepts": [x402_accepts(price_atomic, resource, description, mime_type)],
         },
         headers={
             "PAYMENT-REQUIRED": _b64(
                 json.dumps(
-                    x402_payment_required_v2(price_atomic, resource, description, extra_tags),
+                    x402_payment_required_v2(price_atomic, resource, description, extra_tags, mime_type),
                     separators=(",", ":"),
                 ).encode()
             )
@@ -1043,6 +1058,13 @@ def pricing_ladder() -> list:
              "repeatable on a daily/weekly cadence; no subscription, no "
              "stored payment, no pull access",
              "track-ownership"),
+        tier("evidence-packet", "Signed JSON evidence packet for one track",
+             SESSION_PLAY_PRICE_USD, SESSION_PLAY_PRICE_ATOMIC, "/evidence",
+             "JSON (not audio): track evidence, catalog summary, pricing "
+             "ladder and a signed payment receipt an agent can cite; "
+             "no ownership, no audio",
+             "repeatable: each packet is a new $0.05 paid call",
+             "track-ownership"),
         tier("track-ownership", "Own one track (single-buyer license)",
              TRACK_PRICE_USD, TRACK_PRICE_ATOMIC, "/stream",
              "the MP3 file for one track_id plus a 24h session token; "
@@ -1196,6 +1218,29 @@ def x402_manifest() -> dict:
             "description": "MP3 audio file (single play; no file is kept)",
         },
     })
+    resources.append({
+        "resource": f"{BASE_URL}/evidence",
+        "type": "http",
+        "method": "GET",
+        "description": (
+            "Signed JSON evidence packet, $0.05, no account: HRV/RMSSD track evidence, catalog and pricing for calm music / focus music measured sessions. JSON response for agents that cannot consume audio; music to calm down evidence, no ownership."
+        ),
+        "accepts": [x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC)],
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "track_id": {"type": "string", "enum": track_enum,
+                             "description": "Track slug; defaults to midnight"},
+                "session_id": {"type": "string", "description": "Caller-chosen session id"},
+            },
+            "required": [],
+        },
+        "outputSchema": {
+            "type": "object",
+            "contentMediaType": "application/json",
+            "description": "Signed JSON evidence packet with payment receipt",
+        },
+    })
     endpoints = [
         {
             "path": "/stream",
@@ -1246,6 +1291,18 @@ def x402_manifest() -> dict:
             "parameters": ["track_id", "session_id", "agent_id"],
         },
     ]
+    endpoints.append({
+        "path": "/evidence",
+        "method": "GET",
+        "description": "Signed JSON evidence packet ($0.05): HRV/RMSSD track evidence, catalog, pricing, payment receipt. JSON for agents that cannot consume audio; music to calm down evidence.",
+        "price_usd": SESSION_PLAY_PRICE_USD,
+        "maxAmountRequired": str(SESSION_PLAY_PRICE_ATOMIC),
+        "network": network,
+        "asset": asset,
+        "payTo": PAY_TO_ADDRESS,
+        "mimeType": "application/json",
+        "parameters": ["track_id", "session_id"],
+    })
     return {
         "x402Version": 2,
         "name": "LGDA Autonomic Pacing Node",
@@ -2352,6 +2409,125 @@ def check_in_post(
 @app.get("/check-in/history", tags=["play"])
 def check_in_history(agent_id: str = Query(..., description="Agent label (or paying wallet) the repeat ledger is keyed on. Returns only that agent's runs.")):
     return _repeat_history(agent_id)
+
+EVIDENCE_DESCRIPTION = (
+    "Signed JSON evidence packet, $0.05, no account, no wait: "
+    "HRV/RMSSD track evidence, catalog summary and pricing ladder "
+    "for calm music / focus music measured sessions, returned as "
+    "JSON for agents that cannot consume audio, with a signed "
+    "payment receipt to cite. One packet per paid call, "
+    "repeatable daily, no ownership, no audio."
+)
+EVIDENCE_X_PAYMENT_INFO = {
+    "x-payment-info": {
+        "price": {"mode": "fixed", "currency": "USD", "amount": "0.05"},
+        "protocols": [{"x402": {}}],
+    }
+}
+
+
+def _evidence(track_id: Optional[str], session_id: Optional[str],
+              x_payment: Optional[str], payment_signature: Optional[str]):
+    """$0.05 signed JSON evidence packet (2026-12-30).
+
+    JSON-returning door for agent routers that cannot buy audio
+    (AgenticRouter): same price, payTo, verify -> validate ->
+    settle invariant and local pipeline guard as /play. Unpaid
+    returns the 402 challenge (application/json mimeType in both
+    v1 body and v2 header, bazaar output type json). Paid returns
+    a signed evidence packet: track evidence, catalog summary,
+    pricing ladder, payment receipt. Bare paid call defaults to
+    track_id=midnight so a declared example input always succeeds.
+    """
+    payment_header = payment_signature or x_payment
+    tid = track_id or "midnight"
+    resource = f"{BASE_URL}/evidence?track_id={tid}"
+    if session_id:
+        resource += f"&session_id={session_id}"
+    if not payment_header:
+        return x402_402(SESSION_PLAY_PRICE_ATOMIC, resource,
+                        EVIDENCE_DESCRIPTION, ["evidence", "json"],
+                        mime_type="application/json")
+    payment_payload, requirements, version = verify_payment(
+        payment_header, SESSION_PLAY_PRICE_ATOMIC, resource,
+        EVIDENCE_DESCRIPTION)
+    track = track_or_404(tid)
+    settled = settle_payment(payment_payload, requirements, version)
+    payment_tx = settled.get("transaction") or settled.get("txHash") or ""
+    payer = settled.get("payer") or ""
+    packet = {
+        "kind": "lgda_evidence_packet",
+        "version": "2.5.6",
+        "issued_at_unix": int(time.time()),
+        "session_id": session_id or "",
+        "track": {
+            "track_id": track["track_id"],
+            "title": track["title"],
+            "album": track["album"],
+            "album_id": track["album_id"],
+            "evidence": track.get("evidence", {}),
+        },
+        "catalog": {
+            "tracks": len(CATALOG["tracks"]),
+            "albums": len(CATALOG["albums"]),
+            "catalog_url": f"{BASE_URL}/catalog",
+        },
+        "pricing_ladder": pricing_ladder(),
+        "doors": {
+            "play": f"{BASE_URL}/play",
+            "check_in": f"{BASE_URL}/check-in",
+            "evidence": f"{BASE_URL}/evidence",
+            "stream": f"{BASE_URL}/stream",
+        },
+        "payment": {
+            "amount_usd": SESSION_PLAY_PRICE_USD,
+            "amount_atomic": str(SESSION_PLAY_PRICE_ATOMIC),
+            "currency": "USDC",
+            "network": caip2_network(X402_NETWORK),
+            "payTo": PAY_TO_ADDRESS,
+            "payer": payer,
+            "transaction": payment_tx,
+        },
+        "terms": "Evidence packet only; no audio, no ownership, no license. Repeatable: each packet is a new $0.05 paid call.",
+        "disclaimer": DISCLAIMER,
+    }
+    packet["receipt"] = {
+        "key_id": RECEIPT_KEY.key_id,
+        "algorithm": "Ed25519",
+        "signature_b64": RECEIPT_KEY.sign(packet),
+        "public_key_url": f"{BASE_URL}/.well-known/receipt-key",
+    }
+    response = JSONResponse(content=packet)
+    settle_response = {
+        "success": True,
+        "transaction": payment_tx,
+        "network": caip2_network(X402_NETWORK),
+        "payer": payer,
+    }
+    response.headers["PAYMENT-RESPONSE"] = _b64(
+        json.dumps(settle_response, separators=(",", ":")).encode())
+    response.headers["X-PAYMENT-RESPONSE"] = _b64(
+        json.dumps(settled, separators=(",", ":")).encode())
+    return response
+
+
+@app.get("/evidence", tags=["evidence"], openapi_extra=EVIDENCE_X_PAYMENT_INFO)
+def evidence_get(
+        track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Defaults to midnight."),
+        session_id: Optional[str] = Query(default=None, description="Caller-chosen session id."),
+        x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
+    return _evidence(track_id, session_id, x_payment, payment_signature)
+
+
+@app.post("/evidence", tags=["evidence"], openapi_extra=EVIDENCE_X_PAYMENT_INFO)
+def evidence_post(
+        track_id: Optional[str] = Query(default=None, description="Track slug, e.g. midnight. Defaults to midnight."),
+        session_id: Optional[str] = Query(default=None, description="Caller-chosen session id."),
+        x_payment: Optional[str] = Header(default=None, alias="X-PAYMENT"),
+        payment_signature: Optional[str] = Header(default=None, alias="PAYMENT-SIGNATURE")):
+    return _evidence(track_id, session_id, x_payment, payment_signature)
+
 
 # ---------------------------------------------------------------- stripe checkout (human card)
 

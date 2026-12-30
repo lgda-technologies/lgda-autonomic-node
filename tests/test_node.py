@@ -689,7 +689,7 @@ def test_well_known_x402_manifest():
         # Canonicalized 2026-12-30: 27 track + 9 album + 2 canonical
         # $0.05 doors (/play, /check-in). Was 147 with 111 duplicate
         # $0.05 per-track/alias resources.
-        assert len(m["resources"]) == 38, path
+        assert len(m["resources"]) == 39, path
         track = next(x for x in m["resources"] if "track_id=midnight" in x["resource"] and "/stream?" in x["resource"])
         assert track["accepts"][0]["amount"] == "5990000"
         assert track["inputSchema"]["required"] == ["track_id", "session_id"]
@@ -697,7 +697,7 @@ def test_well_known_x402_manifest():
         album = next(x for x in m["resources"] if "album_id=porter-ave" in x["resource"])
         assert album["accepts"][0]["amount"] == "14990000"
         assert "track_id=" in album["resource"]  # album pays on a track URL
-        assert len(m["endpoints"]) == 4  # /stream x2, /play, /check-in
+        assert len(m["endpoints"]) == 5  # /stream x2, /play, /check-in, /evidence
         assert {e["price_usd"] for e in m["endpoints"]} == {5.99, 14.99, 0.05}
         for endpoint in m["endpoints"]:
             assert "music to calm down" in endpoint["description"], path
@@ -1091,20 +1091,24 @@ def test_well_known_x402_manifest_includes_session_plays():
         m = client.get(path).json()
         plays = [x for x in m["resources"]
                  if x["accepts"][0]["amount"] == "50000"]
-        assert len(plays) == 2, path
+        assert len(plays) == 3, path  # /play, /check-in, /evidence
         assert {x["resource"].rsplit("/", 1)[-1] for x in plays} == {
-            "play", "check-in"}, path
+            "play", "check-in", "evidence"}, path
         for alias in ["/calm/play", "/focus/play", "/hrv/play",
                       "/rmssd/play", "/calm-down/play", "/wellness/play"]:
             assert alias not in json.dumps(m), (path, alias)
         assert [e["path"] for e in m["endpoints"]] == [
-            "/stream", "/stream", "/play", "/check-in"], path
+            "/stream", "/stream", "/play", "/check-in", "/evidence"], path
         for p in plays:
             assert len(p["inputSchema"]["properties"]["track_id"]["enum"]) == 27
             assert p["accepts"][0]["amount"] == "50000", path
             assert "no ownership" in p["description"], path
-            assert p["inputSchema"]["required"] == ["track_id", "session_id"], path
-            assert p["outputSchema"]["contentMediaType"] == "audio/mpeg", path
+            if p["resource"].endswith("/evidence"):
+                assert p["inputSchema"]["required"] == [], path
+                assert p["outputSchema"]["contentMediaType"] == "application/json", path
+            else:
+                assert p["inputSchema"]["required"] == ["track_id", "session_id"], path
+                assert p["outputSchema"]["contentMediaType"] == "audio/mpeg", path
         play_ep = next(e for e in m["endpoints"] if e["path"] == "/play")
         assert play_ep["price_usd"] == 0.05
         assert play_ep["maxAmountRequired"] == "50000"
@@ -1535,11 +1539,11 @@ def test_pricing_ladder_well_known_and_manifest():
     assert r.status_code == 200
     ladder = r.json()["pricing_ladder"]
     assert [t["id"] for t in ladder] == [
-        "session-play", "daily-check-in",
+        "session-play", "daily-check-in", "evidence-packet",
         "track-ownership", "album-ownership"]
-    assert [t["price_usd"] for t in ladder] == [0.05, 0.05, 5.99, 14.99]
+    assert [t["price_usd"] for t in ladder] == [0.05, 0.05, 0.05, 5.99, 14.99]
     assert [t["price_usdc_atomic"] for t in ladder] == [
-        "50000", "50000", "5990000", "14990000"]
+        "50000", "50000", "50000", "5990000", "14990000"]
     assert ladder[0]["endpoint"].endswith("/play")
     assert ladder[1]["endpoint"].endswith("/check-in")
     assert ladder[-1]["next_tier"] is None
