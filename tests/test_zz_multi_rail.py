@@ -12,7 +12,7 @@ def _payload():
         "x402Version": 1,
         "scheme": "exact",
         "network": "base-sepolia",
-        "payload": {"signature": "0x00", "authorization": {}},
+        "payload": {"signature": "0x00", "authorization": {"from": "0xbuyer", "to": m.PAY_TO_ADDRESS, "value": "50000", "validAfter": "1", "validBefore": "9999999999", "nonce": "0x"+"cd"*32}},
     }).encode()).decode()
 
 

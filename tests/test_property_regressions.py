@@ -132,8 +132,10 @@ def test_prop_paid_invalid_never_settles(monkeypatch):
         assert r.status_code == status, params
         assert "/settle" not in calls, params
     calls.clear()
+    # Stream-priced authorization reused on /play: local pipeline guard
+    # rejects amount mismatch (402) before facilitator; never settles.
     r = client.get("/play", params={"track_id": "no-such-track", "session_id": "p"}, headers=header)
-    assert r.status_code == 404
+    assert r.status_code == 402
     assert "/settle" not in calls
 
 

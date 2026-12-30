@@ -807,6 +807,37 @@ def verify_payment(payment_header: str, price_atomic: int,
         requirements = x402_accepts(price_atomic, resource, description)
     else:
         raise HTTPException(402, f"Unsupported x402Version: {version}")
+    # Local pipeline guard (2026-12-30 audit): never ask a facilitator
+    # to verify/settle a payment whose own authorization does not
+    # exactly match LGDA's requirements — payee, value, network,
+    # asset, scheme, validity window. Facilitator verification is
+    # necessary but not the only line of defense against misdirected
+    # or mispriced agent payments.
+    auth = (payment_payload.get("payload") or {}).get("authorization") or {}
+    now_s = int(time.time())
+    def _bad(reason: str):
+        raise HTTPException(402, f"Payment invalid: {reason}")
+    if str(auth.get("to", "")).lower() != PAY_TO_ADDRESS.lower():
+        _bad("authorization payee does not match LGDA payTo")
+    if str(auth.get("value", "")) != str(price_atomic):
+        _bad("authorization value does not match required amount")
+    try:
+        if int(auth.get("validBefore", 0)) <= now_s:
+            _bad("authorization expired")
+        if int(auth.get("validAfter", 0)) > now_s:
+            _bad("authorization not yet valid")
+    except (TypeError, ValueError):
+        _bad("authorization validity window malformed")
+    if version == 2:
+        accepted = payment_payload.get("accepted") or {}
+        for field in ("scheme", "network", "amount", "asset", "payTo"):
+            if str(accepted.get(field, "")).lower() != str(requirements[field]).lower():
+                _bad(f"accepted.{field} does not match requirements")
+    else:
+        if payment_payload.get("scheme") not in (None, "exact"):
+            _bad("scheme does not match requirements")
+        if payment_payload.get("network") not in (None, X402_NETWORK):
+            _bad("network does not match requirements")
     # Multi-rail: try each facilitator until one verifies. A rail
     # that cannot verify (transport error or invalid) never blocks
     # settlement on another rail; the verifying rail is pinned for
@@ -852,6 +883,8 @@ def settle_payment(payment_payload: dict, requirements: dict, version: int) -> d
         raise HTTPException(402, f"Payment settlement failed: {exc}")
     if not settled.get("success"):
         raise HTTPException(402, f"Payment settlement failed: {settled.get('errorReason', 'unknown')}")
+    if not settled.get("transaction"):
+        raise HTTPException(402, "Payment settlement failed: facilitator reported success without a transaction hash")
     return settled
 
 
