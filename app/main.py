@@ -1435,8 +1435,15 @@ def x402_service_manifest() -> dict:
             "account, no prompt, no wait, signed receipt, HRV/RMSSD. "
             + REPEATABLE_SESSION_SENTENCE
             + " Calm/focus music catalog (27 tracks, 9 albums), music "
-            "to calm down, sleep music, stress relief."
+            "to calm down, sleep music, stress relief. $0.05 doors: "
+            "/play, /check-in, /evidence."
         ),
+        "x402": "1.0",
+        "capabilities": ["session-play", "daily-check-in",
+                         "evidence-packet", "signed-receipts"],
+        "endpoint": f"{BASE_URL}/play",
+        "pricing": {"currency": "USDC", "base": "0.05",
+                    "unit": "request"},
         "url": BASE_URL,
         "version": "2.5.9",
         "provider": {"organization": "LGDA Technologies",
@@ -1452,6 +1459,9 @@ def x402_service_manifest() -> dict:
             "asset": usdc_asset(X402_NETWORK),
             "currency": "USDC",
             "payTo": PAY_TO_ADDRESS,
+            "address": PAY_TO_ADDRESS,
+            "chain": "base",
+            "facilitator": X402_FACILITATOR_URL,
         },
         "pricing_ladder": pricing_ladder(),
         "endpoints": x402_manifest()["endpoints"],
@@ -1492,15 +1502,16 @@ def well_known_402index_verify():
     return PlainTextResponse(FOUR02_INDEX_VERIFY_HASH)
 
 
-# PaidByBots domain claim (2026-12-30). Served verbatim at
-# /.well-known/paidbybots-claim.txt; value is the payTo wallet that
-# receives settlement for the listed doors, proving domain control
-# by the same address PaidByBots already lists. If PaidByBots
-# issues a claim token, replace this value with it and redeploy.
+# PaidByBots domain claim (2026-12-30): token generated via
+# POST paidbybots.com/api/claim/generate-token for /play; one file
+# claims all same-domain listings. Served verbatim, one line.
+PAIDBYBOTS_CLAIM = "paidbybots-claim: 2a061c101e8c70b24cfd14b2fb1c8284cc2e39b141fda69ee98c04edc976ef58"
+
+
 @app.get("/.well-known/paidbybots-claim.txt", tags=["discovery"])
 def well_known_paidbybots_claim():
-    """PaidByBots domain-claim file. Plain text, payTo address."""
-    return PlainTextResponse(PAY_TO_ADDRESS)
+    """PaidByBots domain-claim file. Plain text, one line."""
+    return PlainTextResponse(PAIDBYBOTS_CLAIM)
 
 
 SERVER_CARD_SCHEMA = "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"

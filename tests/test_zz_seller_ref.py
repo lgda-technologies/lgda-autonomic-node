@@ -51,4 +51,4 @@ def test_attribution_ledger_tx_unique_and_readback(tmp_path, monkeypatch):
 def test_paidbybots_claim_file():
     r = client.get("/.well-known/paidbybots-claim.txt")
     assert r.status_code == 200
-    assert r.text.strip() == m.PAY_TO_ADDRESS
+    assert r.text.strip() == m.PAIDBYBOTS_CLAIM and r.text.strip().startswith("paidbybots-claim: ")
