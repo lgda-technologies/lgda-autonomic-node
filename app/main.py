@@ -1991,7 +1991,10 @@ def well_known_agent_card():
     return _cached_json("agent-card", agent_card)
 
 
-HANDORA_CLAIM_TOKEN = "handora_claim_b5e2a4425fc50414621e452d47a98dba\nhandora_claim_c7811cf219ebf388ea54e4dc377781c8"
+# Handora claim tokens, one per claimed listing, newline-separated.
+# Third token = /bundle listing ol_5977921e29e948a7 (submitted
+# 2026-12-30, pending_verification until this file serves it).
+HANDORA_CLAIM_TOKEN = "handora_claim_b5e2a4425fc50414621e452d47a98dba\nhandora_claim_c7811cf219ebf388ea54e4dc377781c8\nhandora_claim_6bde923be845b009edca2b81fba8dfad"
 
 
 @app.get("/.well-known/a2a-marketplace-claim.txt", tags=["discovery"])
