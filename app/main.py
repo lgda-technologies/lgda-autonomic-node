@@ -99,7 +99,7 @@ What changed from v1 (see README.md for the full list):
   /.well-known/pricing.json). No price, payment, settlement,
   catalog or handler change. Version strings stay 2.5.6 until the
   deploy that ships this.
-- v2.5.10 (2026-12-30): $0.05-first discovery surface. x402
+- v2.5.11 (2026-12-30): $0.05-first discovery surface. x402
   manifest resources/endpoints lead with /evidence, /play,
   /check-in before the $5.99/$14.99 ladder and carry baseUrl;
   /llms.txt added; agent-card refreshed agents-only (pilot/
@@ -470,7 +470,7 @@ app = FastAPI(
         "no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE
         + " Calm/focus music catalog, 27 tracks, 9 albums. " + DISCLAIMER
     ),
-    version="2.5.10",
+    version="2.5.11",
     contact={"name": "LGDA Technologies", "email": "solheefinery@gmail.com"},
 )
 
@@ -593,6 +593,7 @@ def x402_accepts(price_atomic: int, resource: str, description: str, mime_type: 
         "scheme": "exact",
         "network": X402_NETWORK,
         "maxAmountRequired": str(price_atomic),
+        "amount": str(price_atomic),
         "resource": resource,
         "description": description,
         "mimeType": mime_type,
@@ -1003,7 +1004,7 @@ def album_or_404(album_id: str) -> dict:
 
 HOMEPAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>LGDA Autonomic Pacing Node</title></head><body>
-<h1>LGDA Autonomic Pacing Node (v2.5.10)</h1>
+<h1>LGDA Autonomic Pacing Node (v2.5.11)</h1>
 <p>Machine-readable front door for the LGDA Technologies wellness music
 catalog — 27 tracks across 9 albums. AI agents: play one track once in
 a session for <strong>$0.05</strong> with x402 (USDC, no ownership), run
@@ -1044,7 +1045,7 @@ def healthz():
     loaded = sum(1 for t in TRACKS if audio_path(t).exists())
     return {
         "status": "ok",
-        "version": "2.5.10",
+        "version": "2.5.11",
         "tracks": len(TRACKS),
         "albums": len(ALBUMS),
         "audio_files_loaded": loaded,
@@ -1377,6 +1378,8 @@ def x402_manifest() -> dict:
             name += "-" + r["resource"].split("track_id=")[1].split("&")[0]
         return {
             "name": name, "method": "GET", "path": r["resource"],
+            "url": r["resource"], "resource": r["resource"],
+            "maxAmountRequired": amt,
             "paid": True, "price": f"{int(amt) / 1_000_000:.2f}",
             "currency": "USDC", "scheme": "exact", "network": network,
             "asset": asset, "amount": amt, "payTo": PAY_TO_ADDRESS,
@@ -1479,7 +1482,7 @@ def x402_service_manifest() -> dict:
         "pricing": {"currency": "USDC", "base": "0.05",
                     "unit": "request"},
         "url": BASE_URL,
-        "version": "2.5.10",
+        "version": "2.5.11",
         "provider": {"organization": "LGDA Technologies",
                      "email": "solheefinery@gmail.com"},
         "tags": ["wellness-music", "calm-music", "focus-music",
@@ -1640,7 +1643,7 @@ def server_card() -> dict:
     return {
         "$schema": SERVER_CARD_SCHEMA,
         "name": "io.github.lgda-technologies/lgda-autonomic-node",
-        "version": "2.5.10",
+        "version": "2.5.11",
         "title": "LGDA Autonomic Pacing Node",
         "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
         "websiteUrl": BASE_URL,
@@ -1753,7 +1756,7 @@ def agent_card() -> dict:
             "founder": "Tahmire Robinson",
             "url": "https://lgda-technologies.github.io/lgda-room/",
         },
-        "version": "2.5.10",
+        "version": "2.5.11",
         "protocolVersion": "0.3.0",
         "tags": ["wellness-music", "calm-music", "focus-music",
                  "sleep-music", "stress-relief", "hrv", "rmssd",
@@ -2888,7 +2891,7 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
     packet = {
         "kind": "lgda_evidence_packet",
         "seller_ref": ref,
-        "version": "2.5.10",
+        "version": "2.5.11",
         "issued_at_unix": int(time.time()),
         "session_id": session_id or "",
         "track": {
@@ -3340,7 +3343,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         track_ids = list(ALBUMS[req.album_id]["track_ids"])
     receipt = {
         "node": "lgda-autonomic-node",
-        "version": "2.5.10",
+        "version": "2.5.11",
         "session_id": req.session_id,
         "agent_id": req.agent_id,
         "track_ids": track_ids,
@@ -3642,7 +3645,7 @@ def prefer_track(req: PreferenceRequest):
     preference = {
         "receipt_type": "preference",
         "node": "lgda-autonomic-node",
-        "version": "2.5.10",
+        "version": "2.5.11",
         "agent_id": req.agent_id,
         "payer": payer,
         "track_id": req.track_id,
@@ -3830,7 +3833,7 @@ def _registration_response(citizen: dict) -> dict:
         "registration": _citizen_signed({
             "receipt_type": "citizen-registration",
             "node": "lgda-autonomic-node",
-            "version": "2.5.10",
+            "version": "2.5.11",
             "agent_id": citizen["agent_id"],
             "role": citizen["role"],
             "issued_at": int(time.time()),
@@ -3904,7 +3907,7 @@ def _work_one(conn, req: CitizenWorkRequest, today: str):
         "work_receipt": _citizen_signed({
             "receipt_type": "work",
             "node": "lgda-autonomic-node",
-            "version": "2.5.10",
+            "version": "2.5.11",
             "agent_id": req.agent_id,
             "work_type": req.work_type,
             "evidence_hash": evidence_hash,
@@ -4032,7 +4035,7 @@ def citizen_outcome(req: CitizenOutcomeRequest):
     return _citizen_signed({
         "receipt_type": "play-outcome",
         "node": "lgda-autonomic-node",
-        "version": "2.5.10",
+        "version": "2.5.11",
         "agent_id": req.agent_id,
         "session_id": req.session_id,
         "track_ids": [req.track_id],
@@ -4237,7 +4240,7 @@ def manifest() -> dict:
         "schema_version": "lgda-mcp-manifest/1",
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Pacing Node",
-        "version": "2.5.10",
+        "version": "2.5.11",
         "description": (
             "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
             "(27 tracks, 9 albums; music to calm down) + signed HRV/RMSSD session receipts. The music is the "
@@ -4330,7 +4333,7 @@ async def mcp_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.10"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.11"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
@@ -4484,7 +4487,7 @@ def mcp_directory_info():
     return {
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Node (read-only directory surface)",
-        "version": "2.5.10",
+        "version": "2.5.11",
         "description": (
             "Read-only catalog, aggregate session evidence, and "
             "signed-receipt verification for LGDA Technologies' "
@@ -4517,7 +4520,7 @@ async def mcp_directory_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.10"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.11"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
