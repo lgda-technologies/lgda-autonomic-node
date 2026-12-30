@@ -1574,7 +1574,7 @@ def well_known_agent_card():
     )
 
 
-HANDORA_CLAIM_TOKEN = "handora_claim_b5e2a4425fc50414621e452d47a98dba"
+HANDORA_CLAIM_TOKEN = "handora_claim_b5e2a4425fc50414621e452d47a98dba\nhandora_claim_c7811cf219ebf388ea54e4dc377781c8"
 
 
 @app.get("/.well-known/a2a-marketplace-claim.txt", tags=["discovery"])
