@@ -22,7 +22,7 @@ def test_directory_info_no_steering():
     r = client.get("/mcp-directory")
     assert r.status_code == 200
     body = r.json()
-    assert body["version"] == "2.5.14"
+    assert body["version"] == "2.5.15"
     assert [t["name"] for t in body["tools"]] == [
         "list_catalog", "get_track_evidence", "verify_session"]
     text = json.dumps(body).lower()
@@ -102,4 +102,4 @@ def test_openai_challenge_unconfigured_404(monkeypatch):
 
 
 def test_healthz_version():
-    assert client.get("/healthz").json()["version"] == "2.5.14"
+    assert client.get("/healthz").json()["version"] == "2.5.15"

@@ -1,7 +1,10 @@
 """Signed agent card v2.5.14 (2026-12-30): signatures[] + proof on
 /.well-known/agent.json and agent-card.json, Ed25519 over canonical
 JSON of the card without signatures/proof, verifiable against the
-published receipt key. Dennery ownership-proof txt route."""
+published receipt key. Dennery ownership-proof txt route.
+v2.5.15: agent.json is dual-format (agent.json spec version "1.4",
+node version in x-lgda-node-version); agent-card.json keeps
+version=node version. Both stay signed."""
 import base64
 import json
 
@@ -32,7 +35,12 @@ def test_agent_card_signed_and_verifies():
         r = client.get(path)
         assert r.status_code == 200
         card = r.json()
-        assert card["version"] == "2.5.14"
+        if path.endswith("agent.json"):
+            assert card["version"] == "1.4"
+            assert card["x-lgda-node-version"] == "2.5.15"
+        else:
+            assert card["version"] == "2.5.15"
+        assert card["proof"]["created_for_version"] == "2.5.15"
         assert card["skills"][0]["id"] == "utility-bundle"
         sig = _verify(card)
         key = client.get("/.well-known/receipt-key").json()
@@ -64,4 +72,4 @@ def test_doors_unchanged_402():
         a = r.json()["accepts"][0]
         assert a["maxAmountRequired"] == "50000"
         assert a["payTo"] == m.PAY_TO_ADDRESS
-    assert client.get("/healthz").json()["version"] == "2.5.14"
+    assert client.get("/healthz").json()["version"] == "2.5.15"

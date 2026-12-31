@@ -15,7 +15,7 @@ client = TestClient(m.app, raise_server_exceptions=False)
 def test_root_price_order_005_first():
     r = client.get("/")
     assert r.status_code == 200
-    assert "v2.5.14" in r.text
+    assert "v2.5.15" in r.text
     assert r.text.index("$0.05") < r.text.index("$5.99") < r.text.index("$14.99")
     assert "/evidence" in r.text
     assert "/.well-known/x402-service.json" in r.text
@@ -26,7 +26,7 @@ def test_x402_service_manifest():
     assert r.status_code == 200
     assert r.headers["access-control-allow-origin"] == "*"
     svc = r.json()
-    assert svc["version"] == "2.5.14"
+    assert svc["version"] == "2.5.15"
     assert len(svc["description"]) < 500
     assert svc["description"].index("$0.05") >= 0
     assert svc["payment"]["payTo"] == m.PAY_TO_ADDRESS
@@ -42,7 +42,7 @@ def test_x402_service_manifest():
 
 def test_openapi_and_manifest_descriptions_under_500():
     spec = client.get("/openapi.json").json()
-    assert spec["info"]["version"] == "2.5.14"
+    assert spec["info"]["version"] == "2.5.15"
     bad = []
 
     def walk(o, path=""):
@@ -69,7 +69,7 @@ def test_openapi_and_manifest_descriptions_under_500():
 
 def test_agent_card_tags_protocol_evidence_skill():
     card = client.get("/.well-known/agent-card.json").json()
-    assert card["version"] == "2.5.14"
+    assert card["version"] == "2.5.15"
     assert card["protocolVersion"] == "0.3.0"
     assert "x402" in card["tags"] and "evidence" in card["tags"]
     assert all(sk.get("tags") for sk in card["skills"])
