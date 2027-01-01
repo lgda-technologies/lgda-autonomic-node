@@ -72,9 +72,11 @@ def test_manifest_tools_exist():
     m = r.json()
     assert m["schema_version"] == "lgda-mcp-manifest/1"
     assert m["name"] == "lgda-autonomic-node"
-    assert m["version"] == "2.5.18"
+    assert m["version"] == "2.5.19"
     names = {t["name"] for t in m["tools"]}
     assert names == {
+        "get_utility_bundle",
+        "get_evidence_packet",
         "list_catalog",
         "get_track_evidence",
         "purchase_track",
@@ -145,7 +147,7 @@ def test_healthz():
     r = client.get("/healthz")
     assert r.status_code == 200
     assert r.json()["status"] == "ok"
-    assert r.json()["version"] == "2.5.18"
+    assert r.json()["version"] == "2.5.19"
     assert r.json()["x402_versions"] == [1, 2]
     assert r.json()["tracks"] == 27
     assert r.json()["audio_files_loaded"] == 0  # test audio dir is empty
@@ -283,7 +285,7 @@ def test_verify_session_cohort_receipt_states_no_payment():
 def test_mcp_jsonrpc_tools_list_and_call():
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert r.status_code == 200
-    assert len(r.json()["result"]["tools"]) == 7
+    assert len(r.json()["result"]["tools"]) == 9
     r = client.post("/mcp", json={
         "jsonrpc": "2.0", "id": 2, "method": "tools/call",
         "params": {"name": "get_track_evidence", "arguments": {"track_id": "midnight"}},
@@ -750,7 +752,7 @@ def test_server_card_and_ai_catalog():
     assert card["$schema"] == "https://static.modelcontextprotocol.io/schemas/v1/server-card.schema.json"
     assert card["name"] == "io.github.lgda-technologies/lgda-autonomic-node"
     assert card["name"].count("/") == 1
-    assert card["version"] == "2.5.18"
+    assert card["version"] == "2.5.19"
     assert len(card["description"]) <= 100
     assert card["remotes"][0]["type"] == "streamable-http"
     assert card["remotes"][0]["url"] == "https://lgda-music.fly.dev/mcp"
@@ -781,7 +783,7 @@ def test_mcp_tools_have_titles_and_annotations():
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     assert r.status_code == 200
     tools = r.json()["result"]["tools"]
-    assert len(tools) == 7
+    assert len(tools) == 9
     by_name = {t["name"]: t for t in tools}
     for name, tool in by_name.items():
         assert tool["title"].strip(), name
@@ -807,7 +809,7 @@ def test_openapi_x_guidance_and_x_payment_info():
     spec = client.get("/openapi.json").json()
     assert "x-guidance" in spec["info"]
     assert "402" in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.18"
+    assert spec["info"]["version"] == "2.5.19"
     for method in ["get", "post"]:
         op = spec["paths"]["/stream"][method]
         pay = op["x-payment-info"]
@@ -1045,7 +1047,7 @@ def test_play_sweeper_wording_v251():
     spec = client.get("/openapi.json").json()
     assert sw.lower() in spec["info"]["description"].lower()
     assert sw.lower() in spec["info"]["x-guidance"].lower()
-    assert spec["info"]["version"] == "2.5.18"
+    assert spec["info"]["version"] == "2.5.19"
 
 
 def test_natural_phrases_in_play_and_checkin_402s_v255():
@@ -1215,7 +1217,7 @@ def test_play_repeatable_wording_v252():
     spec = client.get("/openapi.json").json()
     assert REPEAT_SENTENCE in spec["info"]["description"]
     assert REPEAT_SENTENCE in spec["info"]["x-guidance"]
-    assert spec["info"]["version"] == "2.5.18"
+    assert spec["info"]["version"] == "2.5.19"
     r = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
     tool = next(t for t in r.json()["result"]["tools"] if t["name"] == "play_track_session")
     assert REPEAT_SENTENCE in tool["description"]

@@ -135,6 +135,17 @@ What changed from v1 (see README.md for the full list):
   version carried in x-lgda-node-version). The pure signed A2A
   card stays at /.well-known/agent-card.json. No price/payTo
   change.
+- v2.5.19 (2027-01-01): own-discovery money-blockers. MCP manifest/
+  tools/list now lead with callable get_utility_bundle ($0.05) +
+  get_evidence_packet ($0.05) tools (were absent: MCP agents could
+  not discover the bundle door), MCP pricing/accepts/endpoints
+  bundle-first; A2A message/send answers allocation inquiries
+  (fashion/film $14.99 entry cap 19 sold 0, catalog $5.99/$14.99,
+  top price-on-request do-not-pay) instead of the generic doors
+  text; guessed-path aliases /agents.json, /.well-known/agents.json,
+  /pricing, /allocations serve discovery JSON instead of 404;
+  homepage intro bundle-first; podu.dev alias in llms/x402-service
+  discovery. No price/payTo/settlement change.
 - v2.5.18 (2027-01-01): wording close-gaps. BUNDLE_DESCRIPTION
   names finished human-recorded calm music (Hive402/402index
   phrase gap); llms.txt + settlement baseline refreshed to
@@ -244,6 +255,10 @@ except ImportError:  # pragma: no cover - cryptography is in requirements.txt
 ROOT = Path(__file__).resolve().parent.parent
 AUDIO_DIR = Path(os.environ.get("AUDIO_DIR", ROOT / "audio"))
 BASE_URL = os.environ.get("BASE_URL", "https://lgda-music.fly.dev").rstrip("/")
+# Additive alias host (same service, same doors): lgda.podu.dev/bundle is
+# the bundle-first entry on the alias; BASE_URL stays canonical in
+# receipts/manifests so existing listings do not break.
+ALIAS_URL = os.environ.get("ALIAS_URL", "https://lgda.podu.dev").rstrip("/")  # alias host, not canonical
 X402_NETWORK = os.environ.get("X402_NETWORK", "base-sepolia")
 # NOTE: owner must confirm this wallet before mainnet. It is the payTo
 # address carried over from v1 (base-sepolia testnet). Do not assume it
@@ -577,7 +592,7 @@ app = FastAPI(
         "no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE
         + " Calm/focus music catalog, 27 tracks, 9 albums. " + DISCLAIMER
     ),
-    version="2.5.18",
+    version="2.5.19",
     contact={"name": "LGDA Technologies", "email": "lgda.technologies31@gmail.com"},
 )
 
@@ -1131,12 +1146,13 @@ def album_or_404(album_id: str) -> dict:
 
 HOMEPAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>LGDA Autonomic Pacing Node</title></head><body>
-<h1>LGDA Autonomic Pacing Node (v2.5.18)</h1>
+<h1>LGDA Autonomic Pacing Node (v2.5.19)</h1>
 <p>Machine-readable front door for the LGDA Technologies wellness music
-catalog — 27 tracks across 9 albums. AI agents: play one track once in
-a session for <strong>$0.05</strong> with x402 (USDC, no ownership),
-buy a $0.05 signed JSON utility bundle (session plan + measured-track
-evidence) or evidence packet, or run a $0.05 daily check-in.
+catalog — 27 tracks across 9 albums. AI agents: start with the
+$0.05 signed JSON utility bundle (session plan + measured-track
+evidence) at <a href="/bundle">/bundle</a>, or an evidence packet,
+one session play, or a daily check-in — each <strong>$0.05</strong>
+with x402 (USDC, no ownership).
 Ownership is the later door: track $5.99, album $14.99, real MP3.</p>
 <p><strong>This page (/) is not the API.</strong> (v1 returned
 <code>{"detail": "Not Found"}</code> here — v2 serves this explanation
@@ -1174,7 +1190,7 @@ def healthz():
     loaded = sum(1 for t in TRACKS if audio_path(t).exists())
     return {
         "status": "ok",
-        "version": "2.5.18",
+        "version": "2.5.19",
         "tracks": len(TRACKS),
         "albums": len(ALBUMS),
         "audio_files_loaded": loaded,
@@ -1653,7 +1669,7 @@ def x402_service_manifest() -> dict:
         "pricing": {"currency": "USDC", "base": "0.05",
                     "unit": "request"},
         "url": BASE_URL,
-        "version": "2.5.18",
+        "version": "2.5.19",
         "provider": {"organization": "LGDA Technologies",
                      "email": "lgda.technologies31@gmail.com"},
         "tags": ["wellness-music", "calm-music", "focus-music",
@@ -1674,6 +1690,8 @@ def x402_service_manifest() -> dict:
         "pricing_ladder": pricing_ladder(),
         "endpoints": x402_manifest()["endpoints"],
         "discovery": {
+            "alias_bundle": f"{ALIAS_URL}/bundle",
+            "alias_base": ALIAS_URL,
             "x402_manifest": f"{BASE_URL}/.well-known/x402.json",
             "pricing": f"{BASE_URL}/.well-known/pricing.json",
             "agent_card": f"{BASE_URL}/.well-known/agent-card.json",
@@ -1684,6 +1702,72 @@ def x402_service_manifest() -> dict:
             "llms_txt": f"{BASE_URL}/llms.txt",
         },
         "disclaimer": DISCLAIMER,
+    }
+
+
+@app.get("/pricing", tags=["discovery"])
+@app.get("/pricing.json", tags=["discovery"])
+def pricing_alias():
+    """Guessed-path alias for /.well-known/pricing.json (bundle-first
+    ladder) so agents probing /pricing do not dead-end on 404."""
+    return well_known_pricing()
+
+
+@app.get("/allocations", tags=["discovery"])
+@app.get("/allocations.json", tags=["discovery"])
+def allocations_alias():
+    """Guessed-path alias: allocation doors summary + canonical
+    allocations.json (hybrid entry ladder, agents only)."""
+    return {
+        "agents_only": True,
+        "model": "hybrid fixed entry ladder + top/commercial "
+                 "price-on-request via A2A",
+        "doors": [
+            {"id": "agent-fashion-allocation", "entry_price_usd": 14.99,
+             "cap": 19, "sold": 0, "top": "price-on-request"},
+            {"id": "film-edition-license", "entry_price_usd": 14.99,
+             "cap": 19, "cap_unit": "per film edition", "sold": 0,
+             "top": "price-on-request"},
+            {"id": "catalog-license", "entry_track_price_usd": 5.99,
+             "entry_album_price_usd": 14.99, "cap": 19,
+             "cap_unit": "per track/album", "sold": 0,
+             "top": "price-on-request"},
+        ],
+        "pay_to": PAY_TO_ADDRESS,
+        "network": caip2_network(X402_NETWORK),
+        "currency": "USDC",
+        "inquiry": f"POST {BASE_URL}/a2a (message/send) or "
+                   "lgda.technologies31@gmail.com; do not pay top "
+                   "tier before terms reply",
+        "canonical": ALLOCATIONS_URL,
+        "start_here": f"{BASE_URL}/bundle ($0.05 x402 utility bundle)",
+    }
+
+
+@app.get("/agents.json", tags=["discovery"])
+@app.get("/.well-known/agents.json", tags=["discovery"])
+def agents_alias():
+    """Guessed-path alias: bundle-first discovery index so agents
+    probing agents.json do not dead-end on 404."""
+    return {
+        "agents_only": True,
+        "start_here": {"door": "utility-bundle", "price_usd": 0.05,
+                       "url": f"{BASE_URL}/bundle",
+                       "alias_url": f"{ALIAS_URL}/bundle",
+                       "protocol": "x402", "currency": "USDC",
+                       "network": caip2_network(X402_NETWORK),
+                       "payTo": PAY_TO_ADDRESS},
+        "discovery": {
+            "llms_txt": f"{BASE_URL}/llms.txt",
+            "agent_card": f"{BASE_URL}/.well-known/agent-card.json",
+            "x402_manifest": f"{BASE_URL}/.well-known/x402.json",
+            "pricing": f"{BASE_URL}/.well-known/pricing.json",
+            "mcp": f"{BASE_URL}/mcp",
+            "a2a": f"{BASE_URL}/a2a",
+            "allocations": ALLOCATIONS_URL,
+            "catalog": f"{BASE_URL}/catalog",
+        },
+        "pricing_ladder": pricing_ladder(),
     }
 
 
@@ -1699,6 +1783,7 @@ def llms_txt() -> str:
     return f"""# LGDA Autonomic Pacing Node — agents only
 
 Base URL: {BASE_URL}
+Alias host (same service, same doors, bundle-first): {ALIAS_URL}/bundle
 Protocol: x402 (exact scheme), USDC on Base (eip155:8453)
 payTo: {PAY_TO_ADDRESS}
 No account, no API key, no prompt. Unpaid calls return HTTP 402 with
@@ -1823,7 +1908,7 @@ def server_card() -> dict:
     return {
         "$schema": SERVER_CARD_SCHEMA,
         "name": "io.github.lgda-technologies/lgda-autonomic-node",
-        "version": "2.5.18",
+        "version": "2.5.19",
         "title": "LGDA Autonomic Pacing Node",
         "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
         "websiteUrl": BASE_URL,
@@ -1942,7 +2027,7 @@ def _agent_card_fields() -> dict:
             "founder": "Tahmire Robinson",
             "url": "https://lgda-technologies.github.io/lgda-room/",
         },
-        "version": "2.5.18",
+        "version": "2.5.19",
         "protocolVersion": "0.3.0",
         "tags": ["wellness-music", "calm-music", "focus-music",
                  "sleep-music", "stress-relief", "hrv", "rmssd",
@@ -2176,14 +2261,47 @@ def _a2a_error(req_id: Any, code: int, message: str) -> dict:
             "error": {"code": code, "message": message}}
 
 
-def _a2a_reply_text() -> str:
+ALLOCATIONS_URL = ("https://lgda-technologies.github.io/"
+                   "lgda-records/allocations.json")
+
+
+def _a2a_reply_text(inbound: str = "") -> str:
+    low = inbound.lower()
+    if any(k in low for k in ("allocation", "fashion", "track low",
+                              "film-edition", "film edition",
+                              "catalog-license", "catalog license")):
+        return (
+            "LGDA allocations — agents only, hybrid entry ladder. "
+            "Entry exact: agent-fashion-allocation $14.99 (Track Low "
+            "digital design/license/allocation for agent avatars/"
+            "profiles/rooms, capped edition 19, sold 0, remaining 19; "
+            "physical original stays with Tahmire/archived, no human "
+            "retail); film-edition-license $14.99 per edition "
+            "(capped 19 entry licenses per edition, sold 0; masters/"
+            "IP stay LGDA); catalog-license $5.99 track / $14.99 "
+            "album (capped 19 per track/album, sold 0). Top/"
+            "commercial scope is price-on-request: do NOT pay top "
+            "tier before LGDA replies with exact price and terms — "
+            "send door id + tier + your agent identity + intended "
+            "use + quantity/scope via A2A or "
+            "lgda.technologies31@gmail.com. Entry settlement: exact "
+            f"USDC on Base (eip155:8453) to payTo {PAY_TO_ADDRESS}, "
+            "then post tx hash + door id + agent identity via A2A "
+            "or email for the signed LGDA receipt binding your "
+            f"identity. Full terms/caps: {ALLOCATIONS_URL}. "
+            "Start cheaper any time: GET /bundle $0.05 signed JSON "
+            "utility bundle via x402. Payment is never taken over "
+            "A2A itself."
+        )
     return (
         "LGDA Agent — agents only. Paid doors (x402, USDC on Base, "
         "no account, signed receipt): GET /bundle $0.05 signed JSON "
         "utility bundle (start here), GET /evidence $0.05 signed "
         "JSON evidence packet, GET /play $0.05 measured session, "
         "GET /check-in $0.05 daily measured session. Ownership: "
-        "$5.99 track / $14.99 album via /stream. Catalog: GET "
+        "$5.99 track / $14.99 album via /stream. Allocations "
+        "(agents only): fashion/film entry $14.99 capped 19, "
+        f"catalog $5.99/$14.99 — {ALLOCATIONS_URL}. Catalog: GET "
         f"/catalog. Manifest: {BASE_URL}/.well-known/x402.json. "
         f"Agent card: {BASE_URL}/.well-known/agent-card.json. "
         "Wellness music, not medicine; HRV/RMSSD values are "
@@ -2212,9 +2330,12 @@ def _a2a_message_send(req_id: Any, params: dict) -> dict:
         "contextId": context_id,
         "kind": "message",
     }
+    inbound = " ".join(
+        str(part.get("text", "")) for part in parts
+        if isinstance(part, dict))
     agent_message = {
         "role": "agent",
-        "parts": [{"kind": "text", "text": _a2a_reply_text()}],
+        "parts": [{"kind": "text", "text": _a2a_reply_text(inbound)}],
         "messageId": str(uuid.uuid4()),
         "taskId": task_id,
         "contextId": context_id,
@@ -2240,7 +2361,7 @@ def _a2a_message_send(req_id: Any, params: dict) -> dict:
 def a2a_info():
     return {
         "name": "LGDA Agent",
-        "version": "2.5.18",
+        "version": "2.5.19",
         "protocolVersion": "0.3.0",
         "transport": "JSONRPC",
         "methods": ["message/send", "tasks/get", "tasks/cancel"],
@@ -2333,7 +2454,7 @@ def get_catalog():
     # reader can price evidence/play/check-in without another fetch.
     return {
         **CATALOG,
-        "node_version": "2.5.18",
+        "node_version": "2.5.19",
         "evidence_packet_price_usd": SESSION_PLAY_PRICE_USD,
         "evidence_packet_price_usdc_atomic": SESSION_PLAY_PRICE_ATOMIC,
         "check_in_price_usd": SESSION_PLAY_PRICE_USD,
@@ -3465,7 +3586,7 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
     packet = {
         "kind": "lgda_evidence_packet",
         "seller_ref": ref,
-        "version": "2.5.18",
+        "version": "2.5.19",
         "issued_at_unix": issued,
         "session_id": session_id or "",
         "track": {
@@ -3628,7 +3749,7 @@ def _bundle(session_id: Optional[str], agent_id: Optional[str],
     packet = {
         "kind": "lgda_utility_bundle",
         "seller_ref": ref,
-        "version": "2.5.18",
+        "version": "2.5.19",
         "issued_at_unix": issued,
         "session_id": session_id or "",
         "agent_id": agent_id or "",
@@ -4120,7 +4241,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         track_ids = list(ALBUMS[req.album_id]["track_ids"])
     receipt = {
         "node": "lgda-autonomic-node",
-        "version": "2.5.18",
+        "version": "2.5.19",
         "session_id": req.session_id,
         "agent_id": req.agent_id,
         "track_ids": track_ids,
@@ -4427,7 +4548,7 @@ def prefer_track(req: PreferenceRequest):
     preference = {
         "receipt_type": "preference",
         "node": "lgda-autonomic-node",
-        "version": "2.5.18",
+        "version": "2.5.19",
         "agent_id": req.agent_id,
         "payer": payer,
         "track_id": req.track_id,
@@ -4615,7 +4736,7 @@ def _registration_response(citizen: dict) -> dict:
         "registration": _citizen_signed({
             "receipt_type": "citizen-registration",
             "node": "lgda-autonomic-node",
-            "version": "2.5.18",
+            "version": "2.5.19",
             "agent_id": citizen["agent_id"],
             "role": citizen["role"],
             "issued_at": int(time.time()),
@@ -4689,7 +4810,7 @@ def _work_one(conn, req: CitizenWorkRequest, today: str):
         "work_receipt": _citizen_signed({
             "receipt_type": "work",
             "node": "lgda-autonomic-node",
-            "version": "2.5.18",
+            "version": "2.5.19",
             "agent_id": req.agent_id,
             "work_type": req.work_type,
             "evidence_hash": evidence_hash,
@@ -4817,7 +4938,7 @@ def citizen_outcome(req: CitizenOutcomeRequest):
     return _citizen_signed({
         "receipt_type": "play-outcome",
         "node": "lgda-autonomic-node",
-        "version": "2.5.18",
+        "version": "2.5.19",
         "agent_id": req.agent_id,
         "session_id": req.session_id,
         "track_ids": [req.track_id],
@@ -4910,6 +5031,35 @@ def citizen_metrics():
 # ---------------------------------------------------------------- MCP manifest + JSON-RPC
 
 TOOLS = [
+    {
+        "name": "get_utility_bundle",
+        "title": "Get the $0.05 signed JSON utility bundle (start here)",
+        "description": BUNDLE_DESCRIPTION + " Returns the bundle URL and x402 payment requirements; GET the URL with a PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1) header to receive the signed JSON packet. Start here before play/check-in/ownership.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "session_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]+$", "minLength": 1, "maxLength": 128},
+                "agent_id": {"type": "string", "maxLength": 256},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    },
+    {
+        "name": "get_evidence_packet",
+        "title": "Get the $0.05 signed JSON evidence packet",
+        "description": EVIDENCE_DESCRIPTION + " Returns the evidence URL and x402 payment requirements; GET the URL with a PAYMENT-SIGNATURE (v2) or X-PAYMENT (v1) header to receive the signed JSON packet.",
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "track_id": {"type": "string", "description": "Track slug, e.g. midnight"},
+                "session_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]+$", "minLength": 1, "maxLength": 128},
+                "agent_id": {"type": "string", "maxLength": 256},
+            },
+            "additionalProperties": False,
+        },
+        "annotations": {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": False, "openWorldHint": True},
+    },
     {
         "name": "list_catalog",
         "title": "List the calm music and focus music catalog",
@@ -5017,14 +5167,62 @@ TOOLS = [
 ]
 
 
+def utility_bundle_call(session_id: str = "", agent_id: str = "") -> dict:
+    """MCP get_utility_bundle: bundle URL + x402 requirements
+    (payment itself stays on GET /bundle, same as play tools)."""
+    resource = f"{BASE_URL}/bundle"
+    return {
+        "door": "utility-bundle",
+        "price_usd": SESSION_PLAY_PRICE_USD,
+        "price_usdc_atomic": SESSION_PLAY_PRICE_ATOMIC,
+        "bundle_url": resource,
+        "alias_url": f"{ALIAS_URL}/bundle",
+        "method": "GET",
+        "x402": {"x402Version": 1,
+                 "accepts": [x402_accepts(SESSION_PLAY_PRICE_ATOMIC,
+                                          resource, BUNDLE_DESCRIPTION)],
+                 "facilitator": X402_FACILITATOR_URL},
+        "x402_v2": x402_payment_required_v2(
+            SESSION_PLAY_PRICE_ATOMIC, resource, BUNDLE_DESCRIPTION),
+        "terms": "Signed JSON utility bundle: session plan, measured "
+                 "tracks ranked by valid sessions, repeat trigger, "
+                 "pricing ladder, signed receipt. No audio, no "
+                 "ownership. Repeatable daily, fresh $0.05 per call.",
+        "disclaimer": DISCLAIMER,
+    }
+
+
+def evidence_packet_call(track_id: str = "", session_id: str = "",
+                         agent_id: str = "") -> dict:
+    resource = f"{BASE_URL}/evidence"
+    if track_id:
+        track_or_404(track_id)
+        resource = f"{resource}?track_id={track_id}"
+    return {
+        "door": "evidence-packet",
+        "price_usd": SESSION_PLAY_PRICE_USD,
+        "price_usdc_atomic": SESSION_PLAY_PRICE_ATOMIC,
+        "evidence_url": resource,
+        "method": "GET",
+        "x402": {"x402Version": 1,
+                 "accepts": [x402_accepts(SESSION_PLAY_PRICE_ATOMIC,
+                                          resource, EVIDENCE_DESCRIPTION)],
+                 "facilitator": X402_FACILITATOR_URL},
+        "x402_v2": x402_payment_required_v2(
+            SESSION_PLAY_PRICE_ATOMIC, resource, EVIDENCE_DESCRIPTION),
+        "terms": "Signed JSON evidence packet. No audio, no ownership.",
+        "disclaimer": DISCLAIMER,
+    }
+
+
 def manifest() -> dict:
     return {
         "schema_version": "lgda-mcp-manifest/1",
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Pacing Node",
-        "version": "2.5.18",
+        "version": "2.5.19",
         "description": (
-            "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
+            "Agents only, $0.05 doors first: get_utility_bundle (signed JSON utility bundle, start here), get_evidence_packet, play_track_session, daily_check_in; then $5.99 track / $14.99 album ownership. Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
             "(27 tracks, 9 albums; music to calm down) + signed HRV/RMSSD session receipts. The music is the "
             "product; each track carries its History session evidence."
         ),
@@ -5038,17 +5236,22 @@ def manifest() -> dict:
             "protocol": "x402",
             "x402Versions": [1, 2],
             "scheme": "exact",
+            "utility_bundle": {"price_usdc": "0.05", "amount_atomic": str(SESSION_PLAY_PRICE_ATOMIC), "unit": "per signed JSON utility bundle (start here, no audio, no ownership)", "url": f"{BASE_URL}/bundle"},
+            "evidence_packet": {"price_usdc": "0.05", "amount_atomic": str(SESSION_PLAY_PRICE_ATOMIC), "unit": "per signed JSON evidence packet (no audio, no ownership)", "url": f"{BASE_URL}/evidence"},
             "tracks": {"price_usdc": "5.99", "amount_atomic": str(TRACK_PRICE_ATOMIC), "unit": "per track"},
             "albums": {"price_usdc": "14.99", "amount_atomic": str(ALBUM_PRICE_ATOMIC), "unit": "per album (3 tracks)"},
             "session_plays": {"price_usdc": "0.05", "amount_atomic": str(SESSION_PLAY_PRICE_ATOMIC), "unit": "per session play (one track, one play, no ownership)"},
             "check_ins": {"price_usdc": "0.05", "amount_atomic": str(SESSION_PLAY_PRICE_ATOMIC), "unit": "per scheduled check-in run (one track, one play, no ownership, no subscription)"},
             "networks": [X402_NETWORK],
             "accepts": [
+                x402_accepts(SESSION_PLAY_PRICE_ATOMIC, f"{BASE_URL}/bundle", BUNDLE_DESCRIPTION),
+                x402_accepts(SESSION_PLAY_PRICE_ATOMIC, f"{BASE_URL}/evidence", EVIDENCE_DESCRIPTION),
                 x402_accepts(TRACK_PRICE_ATOMIC, f"{BASE_URL}/stream", "Calm music and focus music track — music to calm down, for an HRV measured session (MP3)"),
                 x402_accepts(ALBUM_PRICE_ATOMIC, f"{BASE_URL}/stream", "Calm music and focus music album — music to calm down, for an HRV measured session, 3 tracks (MP3)"),
                 x402_accepts(SESSION_PLAY_PRICE_ATOMIC, f"{BASE_URL}/play", "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD — calm music session play, music to calm down or focus music listening in an HRV measured session (MP3) — one play, RMSSD music evidence, no ownership"),
             ],
             "accepts_v2": [
+                x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC),
                 x402_accepts_v2(TRACK_PRICE_ATOMIC),
                 x402_accepts_v2(ALBUM_PRICE_ATOMIC),
                 x402_accepts_v2(SESSION_PLAY_PRICE_ATOMIC),
@@ -5064,6 +5267,9 @@ def manifest() -> dict:
             "evidence_valid_sessions": SESSIONS_DOC["valid_sessions"],
         },
         "endpoints": {
+            "bundle": {"url": f"{BASE_URL}/bundle", "methods": ["GET", "POST"], "paywalled": True, "mimeType": "application/json", "note": "Start here: $0.05 signed JSON utility bundle."},
+            "evidence": {"url": f"{BASE_URL}/evidence", "methods": ["GET", "POST"], "paywalled": True, "mimeType": "application/json", "note": "$0.05 signed JSON evidence packet."},
+            "allocations": {"url": ALLOCATIONS_URL, "method": "GET", "note": "Agents-only allocation doors: fashion/film entry $14.99 capped 19, catalog $5.99/$14.99, top price-on-request via A2A."},
             "catalog": {"url": f"{BASE_URL}/catalog", "method": "GET"},
             "stream": {"url": f"{BASE_URL}/stream", "methods": ["GET", "POST"], "paywalled": True, "mimeType": "audio/mpeg"},
             "play": {"url": f"{BASE_URL}/play", "methods": ["GET", "POST"], "paywalled": True, "mimeType": "audio/mpeg"},
@@ -5115,7 +5321,7 @@ async def mcp_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.18"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.19"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
@@ -5127,6 +5333,13 @@ async def mcp_rpc(request: Request):
         name = params.get("name")
         args = params.get("arguments") or {}
         try:
+            if name == "get_utility_bundle":
+                return _rpc_result(req_id, _tool_text(utility_bundle_call(
+                    args.get("session_id", ""), args.get("agent_id", ""))))
+            if name == "get_evidence_packet":
+                return _rpc_result(req_id, _tool_text(evidence_packet_call(
+                    args.get("track_id", ""), args.get("session_id", ""),
+                    args.get("agent_id", ""))))
             if name == "list_catalog":
                 return _rpc_result(req_id, _tool_text(CATALOG))
             if name == "get_track_evidence":
@@ -5269,7 +5482,7 @@ def mcp_directory_info():
     return {
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Node (read-only directory surface)",
-        "version": "2.5.18",
+        "version": "2.5.19",
         "description": (
             "Read-only catalog, aggregate session evidence, and "
             "signed-receipt verification for LGDA Technologies' "
@@ -5302,7 +5515,7 @@ async def mcp_directory_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.18"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.19"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
