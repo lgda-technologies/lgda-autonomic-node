@@ -1,4 +1,4 @@
-"""open-402 verified fix v2.5.15 (2026-12-30, issue #129):
+"""open-402 verified fix v2.5.16 (2026-12-30, issue #129):
 /.well-known/agent.json validates against the agent.json spec
 (agent-json-validate 1.4.0: version in 1.0-1.4, origin matching
 the serving domain, payout_address) while keeping the A2A card
@@ -53,17 +53,17 @@ def test_agent_json_keeps_a2a_fields_and_signature():
     doc = client.get("/.well-known/agent.json").json()
     assert doc["name"] == "LGDA Agent"
     assert doc["protocolVersion"] == "0.3.0"
-    assert doc["x-lgda-node-version"] == "2.5.15"
+    assert doc["x-lgda-node-version"] == "2.5.17"
     assert doc["x-a2a-agent-card"].endswith(
         "/.well-known/agent-card.json")
     assert doc["skills"][0]["id"] == "utility-bundle"
     assert doc["signatures"][0]["algorithm"] == "Ed25519"
-    assert doc["proof"]["created_for_version"] == "2.5.15"
+    assert doc["proof"]["created_for_version"] == "2.5.17"
 
 
 def test_agent_card_json_unchanged_pure_a2a():
     card = client.get("/.well-known/agent-card.json").json()
-    assert card["version"] == "2.5.15"
+    assert card["version"] == "2.5.17"
     assert "origin" not in card
     assert "payout_address" not in card
     assert "intents" not in card
@@ -77,4 +77,4 @@ def test_paid_doors_unchanged_402():
         a = r.json()["accepts"][0]
         assert a["maxAmountRequired"] == "50000"
         assert a["payTo"] == m.PAY_TO_ADDRESS
-    assert client.get("/healthz").json()["version"] == "2.5.15"
+    assert client.get("/healthz").json()["version"] == "2.5.17"

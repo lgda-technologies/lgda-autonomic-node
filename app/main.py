@@ -135,6 +135,17 @@ What changed from v1 (see README.md for the full list):
   version carried in x-lgda-node-version). The pure signed A2A
   card stays at /.well-known/agent-card.json. No price/payTo
   change.
+- v2.5.17 (2026-12-31): OpenAPI x-guidance lists /bundle first among
+  the $0.05 doors; published contact email swapped to
+  lgda.technologies31@gmail.com (OpenAPI contact + x402-service
+  provider). No price/payTo/settlement change.
+- v2.5.16 (2026-12-31): A2A JSON-RPC endpoint (a2acards issue
+  #224). POST /a2a answers message/send (completed Task with the
+  $0.05 doors and pricing ladder; no payment taken over A2A) and
+  tasks/get (TaskNotFound -32001 for unknown ids); the agent
+  card url now points at /a2a with preferredTransport JSONRPC.
+  Card versions synced across node and GitHub Pages. No
+  price/payTo/settlement change.
 - v2.5.9 (2026-12-30): seller attribution capture. ?ref=<seller_code>
   on /play, /check-in, /evidence, /stream is sanitized, bound into
   the 402 resource URL, recorded server-side on settlement
@@ -560,8 +571,8 @@ app = FastAPI(
         "no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE
         + " Calm/focus music catalog, 27 tracks, 9 albums. " + DISCLAIMER
     ),
-    version="2.5.15",
-    contact={"name": "LGDA Technologies", "email": "solheefinery@gmail.com"},
+    version="2.5.17",
+    contact={"name": "LGDA Technologies", "email": "lgda.technologies31@gmail.com"},
 )
 
 
@@ -643,7 +654,7 @@ def custom_openapi():
     schema.setdefault("info", {})["x-guidance"] = (
         "AI agents: wellness music, finished human-recorded song, $0.05, no account, "
         "no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE
-        + " $0.05 doors first: GET /evidence (signed JSON), /play, "
+        + " $0.05 doors first: GET /bundle (signed JSON utility bundle), /evidence, /play, "
         "/check-in. Own track $5.99 / album $14.99 on /stream. "
         "Unpaid returns HTTP 402; retry with PAYMENT-SIGNATURE (v2) or "
         "X-PAYMENT (v1). Catalog /catalog, manifest /.well-known/x402.json."
@@ -1114,7 +1125,7 @@ def album_or_404(album_id: str) -> dict:
 
 HOMEPAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>LGDA Autonomic Pacing Node</title></head><body>
-<h1>LGDA Autonomic Pacing Node (v2.5.15)</h1>
+<h1>LGDA Autonomic Pacing Node (v2.5.17)</h1>
 <p>Machine-readable front door for the LGDA Technologies wellness music
 catalog — 27 tracks across 9 albums. AI agents: play one track once in
 a session for <strong>$0.05</strong> with x402 (USDC, no ownership),
@@ -1157,7 +1168,7 @@ def healthz():
     loaded = sum(1 for t in TRACKS if audio_path(t).exists())
     return {
         "status": "ok",
-        "version": "2.5.15",
+        "version": "2.5.17",
         "tracks": len(TRACKS),
         "albums": len(ALBUMS),
         "audio_files_loaded": loaded,
@@ -1636,9 +1647,9 @@ def x402_service_manifest() -> dict:
         "pricing": {"currency": "USDC", "base": "0.05",
                     "unit": "request"},
         "url": BASE_URL,
-        "version": "2.5.15",
+        "version": "2.5.17",
         "provider": {"organization": "LGDA Technologies",
-                     "email": "solheefinery@gmail.com"},
+                     "email": "lgda.technologies31@gmail.com"},
         "tags": ["wellness-music", "calm-music", "focus-music",
                  "sleep-music", "stress-relief", "hrv", "rmssd",
                  "x402", "agent-payments", "signed-receipts"],
@@ -1805,7 +1816,7 @@ def server_card() -> dict:
     return {
         "$schema": SERVER_CARD_SCHEMA,
         "name": "io.github.lgda-technologies/lgda-autonomic-node",
-        "version": "2.5.15",
+        "version": "2.5.17",
         "title": "LGDA Autonomic Pacing Node",
         "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
         "websiteUrl": BASE_URL,
@@ -1914,13 +1925,17 @@ def _agent_card_fields() -> dict:
             "values are estimates. Wellness music, not medicine; no "
             "guaranteed effects."
         ),
-        "url": BASE_URL,
+        "url": f"{BASE_URL}/a2a",
+        "preferredTransport": "JSONRPC",
+        "additionalInterfaces": [
+            {"url": f"{BASE_URL}/a2a", "transport": "JSONRPC"},
+        ],
         "provider": {
             "organization": "LGDA Technologies",
             "founder": "Tahmire Robinson",
             "url": "https://lgda-technologies.github.io/lgda-room/",
         },
-        "version": "2.5.15",
+        "version": "2.5.17",
         "protocolVersion": "0.3.0",
         "tags": ["wellness-music", "calm-music", "focus-music",
                  "sleep-music", "stress-relief", "hrv", "rmssd",
@@ -1997,6 +2012,7 @@ def _agent_card_fields() -> dict:
             "pricing": f"{BASE_URL}/.well-known/pricing.json",
             "llms_txt": f"{BASE_URL}/llms.txt",
             "mcp": f"{BASE_URL}/mcp",
+            "a2a": f"{BASE_URL}/a2a",
         },
     }
     return card
@@ -2036,7 +2052,7 @@ def agent_card() -> dict:
 
 
 def agent_manifest() -> dict:
-    """Dual-format /.well-known/agent.json (v2.5.15, open-402
+    """Dual-format /.well-known/agent.json (v2.5.16, open-402
     issue #129): validates against the agent.json spec
     (agent-json-validate 1.4.0) AND keeps every A2A card field
     plus the Ed25519 signatures[]/proof. In the agent.json spec
@@ -2135,6 +2151,146 @@ def well_known_agent_card():
     return _cached_json("agent-card", agent_card)
 
 
+# ---------------------------------------------------------------- A2A JSON-RPC
+# v2.5.16 (a2acards issue #224): the agent card url points here, so
+# A2A clients can actually call the agent. message/send returns a
+# completed Task describing the paid doors (payment itself stays
+# on the x402 routes; nothing is charged over A2A), tasks/get
+# returns a stored task or TaskNotFound (-32001). Tasks are kept
+# in memory only, capped, newest kept.
+
+_A2A_TASKS: dict = {}
+_A2A_TASKS_LOCK = threading.Lock()
+_A2A_TASKS_CAP = 1000
+
+
+def _a2a_error(req_id: Any, code: int, message: str) -> dict:
+    return {"jsonrpc": "2.0", "id": req_id,
+            "error": {"code": code, "message": message}}
+
+
+def _a2a_reply_text() -> str:
+    return (
+        "LGDA Agent — agents only. Paid doors (x402, USDC on Base, "
+        "no account, signed receipt): GET /bundle $0.05 signed JSON "
+        "utility bundle (start here), GET /evidence $0.05 signed "
+        "JSON evidence packet, GET /play $0.05 measured session, "
+        "GET /check-in $0.05 daily measured session. Ownership: "
+        "$5.99 track / $14.99 album via /stream. Catalog: GET "
+        f"/catalog. Manifest: {BASE_URL}/.well-known/x402.json. "
+        f"Agent card: {BASE_URL}/.well-known/agent-card.json. "
+        "Wellness music, not medicine; HRV/RMSSD values are "
+        "estimates, no guaranteed effects. Payment is taken only "
+        "on the x402 routes, never over A2A."
+    )
+
+
+def _a2a_message_send(req_id: Any, params: dict) -> dict:
+    message = params.get("message")
+    if not isinstance(message, dict):
+        return _a2a_error(req_id, -32602,
+                          "Invalid params: params.message is required")
+    parts = message.get("parts")
+    if not isinstance(parts, list) or not parts:
+        return _a2a_error(req_id, -32602,
+                          "Invalid params: message.parts must be a "
+                          "non-empty list")
+    task_id = str(uuid.uuid4())
+    context_id = message.get("contextId") or str(uuid.uuid4())
+    now = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    user_message = {
+        "role": message.get("role") or "user",
+        "parts": parts,
+        "messageId": message.get("messageId") or str(uuid.uuid4()),
+        "contextId": context_id,
+        "kind": "message",
+    }
+    agent_message = {
+        "role": "agent",
+        "parts": [{"kind": "text", "text": _a2a_reply_text()}],
+        "messageId": str(uuid.uuid4()),
+        "taskId": task_id,
+        "contextId": context_id,
+        "kind": "message",
+    }
+    task = {
+        "id": task_id,
+        "contextId": context_id,
+        "kind": "task",
+        "status": {"state": "completed", "timestamp": now,
+                   "message": agent_message},
+        "history": [user_message, agent_message],
+        "artifacts": [],
+    }
+    with _A2A_TASKS_LOCK:
+        _A2A_TASKS[task_id] = task
+        while len(_A2A_TASKS) > _A2A_TASKS_CAP:
+            _A2A_TASKS.pop(next(iter(_A2A_TASKS)))
+    return {"jsonrpc": "2.0", "id": req_id, "result": task}
+
+
+@app.get("/a2a", tags=["a2a"])
+def a2a_info():
+    return {
+        "name": "LGDA Agent",
+        "version": "2.5.17",
+        "protocolVersion": "0.3.0",
+        "transport": "JSONRPC",
+        "methods": ["message/send", "tasks/get", "tasks/cancel"],
+        "agent_card": f"{BASE_URL}/.well-known/agent-card.json",
+        "note": ("POST JSON-RPC 2.0 to this URL. Payment is taken "
+                 "only on the x402 routes, never over A2A."),
+    }
+
+
+@app.post("/a2a", tags=["a2a"])
+async def a2a_rpc(request: Request):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse(status_code=400,
+                            content=_a2a_error(None, -32700,
+                                               "Parse error"))
+    if not isinstance(body, dict):
+        return JSONResponse(status_code=400,
+                            content=_a2a_error(None, -32600,
+                                               "Invalid Request"))
+    req_id = body.get("id")
+    method = body.get("method", "")
+    params = body.get("params") or {}
+    if not isinstance(params, dict):
+        return _a2a_error(req_id, -32602, "Invalid params")
+    if method == "message/send":
+        return _a2a_message_send(req_id, params)
+    if method in ("tasks/get", "tasks/cancel"):
+        task_id = params.get("id") or params.get("taskId")
+        if not task_id:
+            return _a2a_error(req_id, -32602,
+                              "Invalid params: params.id is required")
+        with _A2A_TASKS_LOCK:
+            task = _A2A_TASKS.get(str(task_id))
+        if task is None:
+            return _a2a_error(req_id, -32001, "Task not found")
+        if method == "tasks/cancel":
+            return _a2a_error(req_id, -32002,
+                              "Task cannot be canceled")
+        history_length = params.get("historyLength")
+        if isinstance(history_length, int) and history_length >= 0:
+            task = {**task,
+                    "history": task["history"][-history_length:]
+                    if history_length else []}
+        return {"jsonrpc": "2.0", "id": req_id, "result": task}
+    if method in ("message/stream", "tasks/resubscribe",
+                  "tasks/pushNotificationConfig/set",
+                  "tasks/pushNotificationConfig/get",
+                  "tasks/pushNotificationConfig/list",
+                  "tasks/pushNotificationConfig/delete",
+                  "agent/getAuthenticatedExtendedCard"):
+        return _a2a_error(req_id, -32004,
+                          f"Unsupported operation: {method}")
+    return _a2a_error(req_id, -32601, f"Method not found: {method}")
+
+
 # Handora claim tokens, one per claimed listing, newline-separated.
 # Third token = /bundle listing ol_5977921e29e948a7 (submitted
 # 2026-12-30, pending_verification until this file serves it).
@@ -2170,7 +2326,7 @@ def get_catalog():
     # reader can price evidence/play/check-in without another fetch.
     return {
         **CATALOG,
-        "node_version": "2.5.15",
+        "node_version": "2.5.17",
         "evidence_packet_price_usd": SESSION_PLAY_PRICE_USD,
         "evidence_packet_price_usdc_atomic": SESSION_PLAY_PRICE_ATOMIC,
         "check_in_price_usd": SESSION_PLAY_PRICE_USD,
@@ -3302,7 +3458,7 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
     packet = {
         "kind": "lgda_evidence_packet",
         "seller_ref": ref,
-        "version": "2.5.15",
+        "version": "2.5.17",
         "issued_at_unix": issued,
         "session_id": session_id or "",
         "track": {
@@ -3465,7 +3621,7 @@ def _bundle(session_id: Optional[str], agent_id: Optional[str],
     packet = {
         "kind": "lgda_utility_bundle",
         "seller_ref": ref,
-        "version": "2.5.15",
+        "version": "2.5.17",
         "issued_at_unix": issued,
         "session_id": session_id or "",
         "agent_id": agent_id or "",
@@ -3957,7 +4113,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         track_ids = list(ALBUMS[req.album_id]["track_ids"])
     receipt = {
         "node": "lgda-autonomic-node",
-        "version": "2.5.15",
+        "version": "2.5.17",
         "session_id": req.session_id,
         "agent_id": req.agent_id,
         "track_ids": track_ids,
@@ -4264,7 +4420,7 @@ def prefer_track(req: PreferenceRequest):
     preference = {
         "receipt_type": "preference",
         "node": "lgda-autonomic-node",
-        "version": "2.5.15",
+        "version": "2.5.17",
         "agent_id": req.agent_id,
         "payer": payer,
         "track_id": req.track_id,
@@ -4452,7 +4608,7 @@ def _registration_response(citizen: dict) -> dict:
         "registration": _citizen_signed({
             "receipt_type": "citizen-registration",
             "node": "lgda-autonomic-node",
-            "version": "2.5.15",
+            "version": "2.5.17",
             "agent_id": citizen["agent_id"],
             "role": citizen["role"],
             "issued_at": int(time.time()),
@@ -4526,7 +4682,7 @@ def _work_one(conn, req: CitizenWorkRequest, today: str):
         "work_receipt": _citizen_signed({
             "receipt_type": "work",
             "node": "lgda-autonomic-node",
-            "version": "2.5.15",
+            "version": "2.5.17",
             "agent_id": req.agent_id,
             "work_type": req.work_type,
             "evidence_hash": evidence_hash,
@@ -4654,7 +4810,7 @@ def citizen_outcome(req: CitizenOutcomeRequest):
     return _citizen_signed({
         "receipt_type": "play-outcome",
         "node": "lgda-autonomic-node",
-        "version": "2.5.15",
+        "version": "2.5.17",
         "agent_id": req.agent_id,
         "session_id": req.session_id,
         "track_ids": [req.track_id],
@@ -4859,7 +5015,7 @@ def manifest() -> dict:
         "schema_version": "lgda-mcp-manifest/1",
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Pacing Node",
-        "version": "2.5.15",
+        "version": "2.5.17",
         "description": (
             "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
             "(27 tracks, 9 albums; music to calm down) + signed HRV/RMSSD session receipts. The music is the "
@@ -4952,7 +5108,7 @@ async def mcp_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.15"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.17"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
@@ -5106,7 +5262,7 @@ def mcp_directory_info():
     return {
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Node (read-only directory surface)",
-        "version": "2.5.15",
+        "version": "2.5.17",
         "description": (
             "Read-only catalog, aggregate session evidence, and "
             "signed-receipt verification for LGDA Technologies' "
@@ -5139,7 +5295,7 @@ async def mcp_directory_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.15"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.17"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
