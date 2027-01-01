@@ -1,6 +1,6 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
-  "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music. $0.05 x402 doors: /play /check-in /evidence.",
+  "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
   "name": "io.github.lgda-technologies/lgda-autonomic-node",
   "remotes": [
     {
@@ -13,6 +13,6 @@
     "source": "github",
     "url": "https://github.com/lgda-technologies/lgda-autonomic-node"
   },
-  "version": "2.5.7",
+  "version": "2.5.17",
   "websiteUrl": "https://lgda-music.fly.dev"
 }
