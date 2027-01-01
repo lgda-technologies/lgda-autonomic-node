@@ -37,10 +37,10 @@ def test_agent_card_signed_and_verifies():
         card = r.json()
         if path.endswith("agent.json"):
             assert card["version"] == "1.4"
-            assert card["x-lgda-node-version"] == "2.5.17"
+            assert card["x-lgda-node-version"] == "2.5.18"
         else:
-            assert card["version"] == "2.5.17"
-        assert card["proof"]["created_for_version"] == "2.5.17"
+            assert card["version"] == "2.5.18"
+        assert card["proof"]["created_for_version"] == "2.5.18"
         assert card["skills"][0]["id"] == "utility-bundle"
         sig = _verify(card)
         key = client.get("/.well-known/receipt-key").json()
@@ -72,4 +72,4 @@ def test_doors_unchanged_402():
         a = r.json()["accepts"][0]
         assert a["maxAmountRequired"] == "50000"
         assert a["payTo"] == m.PAY_TO_ADDRESS
-    assert client.get("/healthz").json()["version"] == "2.5.17"
+    assert client.get("/healthz").json()["version"] == "2.5.18"

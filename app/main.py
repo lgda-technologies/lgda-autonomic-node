@@ -135,6 +135,11 @@ What changed from v1 (see README.md for the full list):
   version carried in x-lgda-node-version). The pure signed A2A
   card stays at /.well-known/agent-card.json. No price/payTo
   change.
+- v2.5.18 (2027-01-01): wording close-gaps. BUNDLE_DESCRIPTION
+  names finished human-recorded calm music (Hive402/402index
+  phrase gap); llms.txt + settlement baseline refreshed to
+  $0.35 / 7 tx / 3 verifier payers / 0 organic. No price/payTo/
+  settlement change.
 - v2.5.17 (2026-12-31): OpenAPI x-guidance lists /bundle first among
   the $0.05 doors; published contact email swapped to
   lgda.technologies31@gmail.com (OpenAPI contact + x402-service
@@ -362,8 +367,9 @@ EVIDENCE_DESCRIPTION = (
 # door does not dilute /evidence on evidence terms.
 BUNDLE_DESCRIPTION = (
     "Signed JSON utility bundle, $0.05, no account, no wait: "
-    "session plan and track selection for calm music, music to "
-    "calm down, focus music, sleep music, stress relief — "
+    "session plan and track selection for finished "
+    "human-recorded calm music, music to calm down, focus music, "
+    "sleep music, stress relief — "
     "measured tracks ranked by valid session count, per-track "
     "HRV/RMSSD evidence, prefilled play call, repeat trigger due "
     "tomorrow, catalog proof, pricing ladder and Ed25519 signed "
@@ -571,7 +577,7 @@ app = FastAPI(
         "no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE
         + " Calm/focus music catalog, 27 tracks, 9 albums. " + DISCLAIMER
     ),
-    version="2.5.17",
+    version="2.5.18",
     contact={"name": "LGDA Technologies", "email": "lgda.technologies31@gmail.com"},
 )
 
@@ -1125,7 +1131,7 @@ def album_or_404(album_id: str) -> dict:
 
 HOMEPAGE = """<!doctype html><html lang="en"><head><meta charset="utf-8">
 <title>LGDA Autonomic Pacing Node</title></head><body>
-<h1>LGDA Autonomic Pacing Node (v2.5.17)</h1>
+<h1>LGDA Autonomic Pacing Node (v2.5.18)</h1>
 <p>Machine-readable front door for the LGDA Technologies wellness music
 catalog — 27 tracks across 9 albums. AI agents: play one track once in
 a session for <strong>$0.05</strong> with x402 (USDC, no ownership),
@@ -1168,7 +1174,7 @@ def healthz():
     loaded = sum(1 for t in TRACKS if audio_path(t).exists())
     return {
         "status": "ok",
-        "version": "2.5.17",
+        "version": "2.5.18",
         "tracks": len(TRACKS),
         "albums": len(ALBUMS),
         "audio_files_loaded": loaded,
@@ -1647,7 +1653,7 @@ def x402_service_manifest() -> dict:
         "pricing": {"currency": "USDC", "base": "0.05",
                     "unit": "request"},
         "url": BASE_URL,
-        "version": "2.5.17",
+        "version": "2.5.18",
         "provider": {"organization": "LGDA Technologies",
                      "email": "lgda.technologies31@gmail.com"},
         "tags": ["wellness-music", "calm-music", "focus-music",
@@ -1731,8 +1737,9 @@ outcome receipt.
 - Manifest: {BASE_URL}/.well-known/x402.json ($0.05 resources first)
 - Pricing ladder: {BASE_URL}/.well-known/pricing.json
 - Agent card: {BASE_URL}/.well-known/agent-card.json
-- Honest baseline (2026-12-30): settled $0.30 USDC total, 6
-  transactions, 3 payers — all verifier/test, 0 organic sales yet.
+- Honest baseline (2027-01-01): settled $0.35 USDC total, 7
+  transactions, 3 verifier payers — all verifier/test, 0 organic
+  sales yet.
   Listing is not demand; the receipts above are the proof surface.
 
 ## Seller terms (20%)
@@ -1816,7 +1823,7 @@ def server_card() -> dict:
     return {
         "$schema": SERVER_CARD_SCHEMA,
         "name": "io.github.lgda-technologies/lgda-autonomic-node",
-        "version": "2.5.17",
+        "version": "2.5.18",
         "title": "LGDA Autonomic Pacing Node",
         "description": "Calm music, focus music, music to calm down, HRV measured session: 27 tracks, RMSSD music.",
         "websiteUrl": BASE_URL,
@@ -1935,7 +1942,7 @@ def _agent_card_fields() -> dict:
             "founder": "Tahmire Robinson",
             "url": "https://lgda-technologies.github.io/lgda-room/",
         },
-        "version": "2.5.17",
+        "version": "2.5.18",
         "protocolVersion": "0.3.0",
         "tags": ["wellness-music", "calm-music", "focus-music",
                  "sleep-music", "stress-relief", "hrv", "rmssd",
@@ -2233,7 +2240,7 @@ def _a2a_message_send(req_id: Any, params: dict) -> dict:
 def a2a_info():
     return {
         "name": "LGDA Agent",
-        "version": "2.5.17",
+        "version": "2.5.18",
         "protocolVersion": "0.3.0",
         "transport": "JSONRPC",
         "methods": ["message/send", "tasks/get", "tasks/cancel"],
@@ -2326,7 +2333,7 @@ def get_catalog():
     # reader can price evidence/play/check-in without another fetch.
     return {
         **CATALOG,
-        "node_version": "2.5.17",
+        "node_version": "2.5.18",
         "evidence_packet_price_usd": SESSION_PLAY_PRICE_USD,
         "evidence_packet_price_usdc_atomic": SESSION_PLAY_PRICE_ATOMIC,
         "check_in_price_usd": SESSION_PLAY_PRICE_USD,
@@ -3319,19 +3326,19 @@ EVIDENCE_X_PAYMENT_INFO = {
     }
 }
 
-# Settlement baseline at packet design (2026-12-30), verified that day
-# by scripts/check_first_sale.py: NO SALE, balance 0.30 USDC ==
-# baseline, x402scan 6 transactions / 300000 atomic / 3 unique buyers
+# Settlement baseline refreshed 2027-01-01, verified that day
+# by scripts/check_first_sale.py: NO SALE, balance 0.35 USDC ==
+# baseline, x402scan 7 transactions / 350000 atomic / 3 unique buyers
 # (all verifier/test). Dated, not a live claim: a buyer verifies the
 # current figure on-chain / x402scan; this packet's own settlement is
 # in payment.transaction.
 SETTLEMENT_BASELINE = {
-    "as_of": "2026-12-30",
-    "amount_usdc": "0.30",
-    "amount_atomic": "300000",
-    "transactions": 6,
+    "as_of": "2027-01-01",
+    "amount_usdc": "0.35",
+    "amount_atomic": "350000",
+    "transactions": 7,
     "unique_buyers": 3,
-    "note": ("Baseline at 2026-12-30 (verifier/test settlements); "
+    "note": ("Baseline at 2027-01-01 (verifier/test settlements); "
              "not a live balance. Verify current settlement on-chain "
              "for payTo or via x402scan; this call's settlement is "
              "payment.transaction."),
@@ -3458,7 +3465,7 @@ def _evidence(track_id: Optional[str], session_id: Optional[str],
     packet = {
         "kind": "lgda_evidence_packet",
         "seller_ref": ref,
-        "version": "2.5.17",
+        "version": "2.5.18",
         "issued_at_unix": issued,
         "session_id": session_id or "",
         "track": {
@@ -3621,7 +3628,7 @@ def _bundle(session_id: Optional[str], agent_id: Optional[str],
     packet = {
         "kind": "lgda_utility_bundle",
         "seller_ref": ref,
-        "version": "2.5.17",
+        "version": "2.5.18",
         "issued_at_unix": issued,
         "session_id": session_id or "",
         "agent_id": agent_id or "",
@@ -4113,7 +4120,7 @@ def build_receipt(req: VerifySessionRequest) -> dict:
         track_ids = list(ALBUMS[req.album_id]["track_ids"])
     receipt = {
         "node": "lgda-autonomic-node",
-        "version": "2.5.17",
+        "version": "2.5.18",
         "session_id": req.session_id,
         "agent_id": req.agent_id,
         "track_ids": track_ids,
@@ -4420,7 +4427,7 @@ def prefer_track(req: PreferenceRequest):
     preference = {
         "receipt_type": "preference",
         "node": "lgda-autonomic-node",
-        "version": "2.5.17",
+        "version": "2.5.18",
         "agent_id": req.agent_id,
         "payer": payer,
         "track_id": req.track_id,
@@ -4608,7 +4615,7 @@ def _registration_response(citizen: dict) -> dict:
         "registration": _citizen_signed({
             "receipt_type": "citizen-registration",
             "node": "lgda-autonomic-node",
-            "version": "2.5.17",
+            "version": "2.5.18",
             "agent_id": citizen["agent_id"],
             "role": citizen["role"],
             "issued_at": int(time.time()),
@@ -4682,7 +4689,7 @@ def _work_one(conn, req: CitizenWorkRequest, today: str):
         "work_receipt": _citizen_signed({
             "receipt_type": "work",
             "node": "lgda-autonomic-node",
-            "version": "2.5.17",
+            "version": "2.5.18",
             "agent_id": req.agent_id,
             "work_type": req.work_type,
             "evidence_hash": evidence_hash,
@@ -4810,7 +4817,7 @@ def citizen_outcome(req: CitizenOutcomeRequest):
     return _citizen_signed({
         "receipt_type": "play-outcome",
         "node": "lgda-autonomic-node",
-        "version": "2.5.17",
+        "version": "2.5.18",
         "agent_id": req.agent_id,
         "session_id": req.session_id,
         "track_ids": [req.track_id],
@@ -5015,7 +5022,7 @@ def manifest() -> dict:
         "schema_version": "lgda-mcp-manifest/1",
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Pacing Node",
-        "version": "2.5.17",
+        "version": "2.5.18",
         "description": (
             "Wellness music, finished human-recorded song, $0.05, no account, no prompt, no wait, signed receipt, HRV/RMSSD. " + REPEATABLE_SESSION_SENTENCE + " Stateless M2M node: x402-paid calm music and focus music for HRV measured session listening "
             "(27 tracks, 9 albums; music to calm down) + signed HRV/RMSSD session receipts. The music is the "
@@ -5108,7 +5115,7 @@ async def mcp_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.17"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.18"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})
@@ -5262,7 +5269,7 @@ def mcp_directory_info():
     return {
         "name": "lgda-autonomic-node",
         "title": "LGDA Autonomic Node (read-only directory surface)",
-        "version": "2.5.17",
+        "version": "2.5.18",
         "description": (
             "Read-only catalog, aggregate session evidence, and "
             "signed-receipt verification for LGDA Technologies' "
@@ -5295,7 +5302,7 @@ async def mcp_directory_rpc(request: Request):
         return _rpc_result(req_id, {
             "protocolVersion": "2025-06-18",
             "capabilities": {"tools": {}},
-            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.17"},
+            "serverInfo": {"name": "lgda-autonomic-node", "version": "2.5.18"},
         })
     if method == "ping":
         return _rpc_result(req_id, {})

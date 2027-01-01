@@ -67,7 +67,7 @@ def test_bundle_paid_signed_packet(monkeypatch):
     assert r.headers["content-type"].startswith("application/json")
     packet = r.json()
     assert packet["kind"] == "lgda_utility_bundle"
-    assert packet["version"] == "2.5.17"
+    assert packet["version"] == "2.5.18"
     assert packet["payment"]["transaction"] == "0xtx-bundle"
     assert packet["payment"]["payTo"] == m.PAY_TO_ADDRESS
     sig = packet["receipt"]["signature_b64"]
@@ -187,6 +187,7 @@ def test_bundle_first_discovery_and_ladder():
     assert man["endpoints"][0]["path"] == "/bundle"
     assert man["tools"][0]["path"].endswith("/bundle")
     assert len(m.BUNDLE_DESCRIPTION) < 500
+    assert "finished human-recorded" in m.BUNDLE_DESCRIPTION
     pricing = client.get("/.well-known/pricing.json").json()
     assert pricing["pricing_ladder"][0]["id"] == "utility-bundle"
     llms = client.get("/llms.txt").text
@@ -194,11 +195,11 @@ def test_bundle_first_discovery_and_ladder():
     assert "repeat_trigger" in llms
     card = client.get("/.well-known/agent-card.json").json()
     assert card["skills"][0]["id"] == "utility-bundle"
-    assert card["version"] == "2.5.17"
+    assert card["version"] == "2.5.18"
     cat = client.get("/catalog").json()
     assert cat["doors"]["bundle"].endswith("/bundle")
-    assert cat["node_version"] == "2.5.17"
-    assert client.get("/healthz").json()["version"] == "2.5.17"
+    assert cat["node_version"] == "2.5.18"
+    assert client.get("/healthz").json()["version"] == "2.5.18"
 
 
 def test_prices_and_payto_unchanged_play_still_paid():

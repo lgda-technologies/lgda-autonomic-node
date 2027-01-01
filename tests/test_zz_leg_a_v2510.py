@@ -36,7 +36,7 @@ def test_llms_txt():
     t = r.text
     assert t.index("/evidence") < t.index("$5.99") < t.index("$14.99")
     for needle in ["$0.05", "50000", "20%", "?ref=", "/attributions",
-                   "$0.30", "0 organic", "second session tomorrow",
+                   "$0.35", "0 organic", "second session tomorrow",
                    "/terms", "/privacy", "/support", "agent-card",
                    "receipt-key", "eip155:8453"]:
         assert needle in t, needle
@@ -44,7 +44,7 @@ def test_llms_txt():
 
 def test_agent_card_agents_only():
     card = client.get("/.well-known/agent-card.json").json()
-    assert card["version"] == "2.5.17"
+    assert card["version"] == "2.5.18"
     assert card["protocolVersion"] == "0.3.0"
     assert card["tags"]
     ids = [sk["id"] for sk in card["skills"]]

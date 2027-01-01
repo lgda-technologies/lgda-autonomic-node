@@ -25,11 +25,11 @@ def test_card_url_points_at_a2a_jsonrpc():
             "url": "https://lgda-music.fly.dev/a2a",
             "transport": "JSONRPC"}]
     card = client.get("/.well-known/agent-card.json").json()
-    assert card["version"] == "2.5.17"
+    assert card["version"] == "2.5.18"
     assert card["signatures"][0]["algorithm"] == "Ed25519"
     doc = client.get("/.well-known/agent.json").json()
     assert doc["version"] == "1.4"
-    assert doc["x-lgda-node-version"] == "2.5.17"
+    assert doc["x-lgda-node-version"] == "2.5.18"
 
 
 def test_message_send_completed_task_then_tasks_get():
@@ -66,10 +66,10 @@ def test_a2a_errors_and_paid_doors_unchanged():
     assert _rpc("nope/nope", {}).json()["error"]["code"] == -32601
     assert _rpc("message/stream", {}).json()["error"]["code"] == -32004
     info = client.get("/a2a").json()
-    assert info["version"] == "2.5.17"
+    assert info["version"] == "2.5.18"
     assert "message/send" in info["methods"]
     for path in ("/bundle", "/evidence", "/play", "/check-in"):
         r = client.get(path)
         assert r.status_code == 402
         assert r.json()["accepts"][0]["payTo"] == m.PAY_TO_ADDRESS
-    assert client.get("/healthz").json()["version"] == "2.5.17"
+    assert client.get("/healthz").json()["version"] == "2.5.18"

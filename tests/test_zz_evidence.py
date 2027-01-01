@@ -59,16 +59,16 @@ def test_evidence_paid_returns_signed_json(monkeypatch):
     sig = packet["receipt"]["signature_b64"]
     unsigned = {k: v for k, v in packet.items() if k != "receipt"}
     assert m.RECEIPT_KEY.verify(unsigned, sig)
-    # Catalog proof + settlement baseline (2026-12-30 spec).
+    # Catalog proof + settlement baseline (2027-01-01).
     assert packet["catalog"]["tracks"] == 27
     assert packet["catalog"]["albums"] == 9
     assert "midnight" in packet["catalog"]["track_ids"]
     assert packet["catalog"]["sha256"] == m._catalog_proof()["sha256"]
     assert len(packet["catalog"]["sha256"]) == 64
     base = packet["settlement_baseline"]
-    assert base["as_of"] == "2026-12-30"
-    assert base["amount_usdc"] == "0.30"
-    assert base["transactions"] == 6
+    assert base["as_of"] == "2027-01-01"
+    assert base["amount_usdc"] == "0.35"
+    assert base["transactions"] == 7
     assert packet["track"]["evidence"]["session_count"] >= 0
 
 
